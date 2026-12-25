@@ -67,9 +67,9 @@ BREAKS = {
 }
 
 
-def check(root):
-    r = subprocess.run(["blood", "check", "--json", "--no-color"], cwd=root, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=60)
+def check(root, limit=600, only=None):
+    r = subprocess.run(["blood", "check", "--json", "--no-color", *([only] if only else [])], cwd=root, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=limit)
     text = (r.stdout + r.stderr).strip()
     try: text = "\n".join(json.loads(r.stdout)["diagnostics"]) or text
     except (ValueError, KeyError, TypeError): pass
@@ -80,6 +80,8 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("root", type=Path); a.add_argument("out", type=Path)
     a.add_argument("--seconds", type=float, default=50); a.add_argument("--seed", type=int, default=1)
+    a.add_argument("--patience", type=float, default=25, help="seconds to wait for one check")
+    a.add_argument("--narrow", action="store_true", help="check only the broken file: faster in large projects")
     a.add_argument("--only", nargs="*", default=[], help="break files in these folders only")
     a.add_argument("--license", default="unknown"); a.add_argument("--source", default="unknown")
     a = a.parse_args(); rng = random.Random(a.seed)
@@ -97,17 +99,19 @@ def main():
             for m in re.finditer(pattern, s):
                 line = s[s.rfind("\n", 0, m.start()) + 1:m.start()]
                 if "//" not in line and line.count('"') % 2 == 0: sites[kind].append((p, m, how))
-    kinds = [k for k in BREAKS if sites[k]]; done = collections.Counter(); kept = collections.Counter()
+    kinds = [k for k in BREAKS if sites[k]]; done = collections.Counter(); kept = collections.Counter(); slow = 0; used = set()
     end = time.monotonic() + a.seconds
     with a.out.open("w", encoding="utf-8", newline="\n") as out:
         while time.monotonic() < end and kinds:
             for kind in kinds:
                 if time.monotonic() >= end: break
                 p, m, how = rng.choice(sites[kind]); s = files[p]; new = how(m, rng)
-                if new == m[0]: continue
+                if new == m[0] or (p, m.start(), new) in used: continue
+                used.add((p, m.start(), new))
                 broken = s[:m.start()] + new + s[m.end():]
                 try:
-                    p.write_bytes(broken.encode()); code, text = check(a.root)
+                    p.write_bytes(broken.encode()); code, text = check(a.root, a.patience, p.relative_to(a.root).as_posix() if a.narrow else None)
+                except subprocess.TimeoutExpired: slow += 1; continue
                 finally:
                     p.write_bytes(s.encode())
                 done[kind] += 1
@@ -117,7 +121,7 @@ def main():
                     "line": s.count("\n", 0, m.start()) + 1, "removed": m[0], "inserted": new, "offset": m.start(),
                     "broken": broken, "answer": s, "compiler": text, "source": a.source, "license": a.license}) + "\n")
     code, _ = check(a.root)
-    print(f"{sum(done.values())} breaks tried, {sum(kept.values())} refused by the compiler; package restored and passing: {code == 0}")
+    print(f"{sum(done.values())} breaks tried, {sum(kept.values())} refused by the compiler, {slow} skipped as too slow; package restored and passing: {code == 0}")
     for k in kinds: print(f"  {k:24} {kept[k]}/{done[k]} refused, {len(sites[k])} places")
 
 
