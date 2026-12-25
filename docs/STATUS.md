@@ -1,0 +1,54 @@
+# Status
+
+Updated 2026-12-25.
+
+## Done
+- Demo (`blender-blood`, commit `ac16571`) ported to Windows: builds, 89/89 tests (9 Metal-only ones return early), Studio, MP4 export, CPython scripts. File export runs, but its `.blend` files crash real Blender and FBX comes in 100x too small (see the audit). Kept locally as a patch, not published, because it contains lines of the unlicensed demo.
+
+## In progress
+Four agents are writing reports to `blender-blood/docs/port/`. When all are done, move them to `docs/reports/`:
+1. `01-codebase-audit.md`: DONE, already in `docs/reports/`
+2. `02-blender-scope.md`: DONE, already in `docs/reports/`
+3. `03-mcp.md`: DONE, already in `docs/reports/`
+4. `04-blood-platform.md`: is Blood ready for this?
+
+A fifth agent is building the reference scene in real Blender, in `checks/scenes/richmond-coliseum/`.
+
+A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum verified) and will write `docs/reports/05-sculta.md`.
+
+## Findings so far
+- MCP spike: an MCP server in Blood works on Windows (47 of 47 checks, most calls under 1 ms). But a bug in any tool kills the process and loses the scene, so a journal and supervisor are needed. Most AI-first features could be a Blender add-on; the case for a new app is ownership, exact replay, fast isolated copies and wanting to build it. Spike saved in `spikes/mcp/`; it needs the demo to build.
+- Demo audit: start clean. All 7 `.blend` files the auditor exported crash Blender 5.2.2; import can silently swap meshes; no CLI command edits a scene. The report proposes 6 quality gates for the new project.
+- Scope report: full Blender parity is unrealistic (about 3.5M lines; proving it right is the limit). An AI-first game-asset suite of roughly 165-265k lines can be built in stages. All estimates.
+- Closest rival: Sculta (`wrong-nebula/sculta`, Rust, GPL-3.0, MCP server, since 2026-12-02, about 37.8k stars). Not run here yet; try it before writing mesh code.
+- The demo's `SPEC.md` says Blender's GPL source was inspected, so do not reuse its code.
+- Blender MCP connection works (Blender 5.2.2, port 9876).
+
+## Direction from Pavel
+- 2026-12-25: this is a curiosity and learning project. Worst case, it goes on GitHub for someone else to take over, so keep it understandable to a stranger. Publish only when Pavel asks.
+- 2026-12-25: keep going with, or at least explore further, a Blender for agents written in Blood. Sculta is a comparison and a source of ideas, not a reason to drop Blood by default.
+- 2026-12-25: many agents and a virus scan are sharing the PC. Treat timings taken now as rough, and rerun the ones that matter when it is quiet. Do not change antivirus settings.
+- 2026-12-25: the comparison with Blender MCP must be fair; rules are in `docs/FAIR_TEST.md`. Agents may use the Blender MCP tools.
+- 2026-12-25: use the Richmond Coliseum (Richmond, Virginia) as the test scene and test renders. Build it in Blender first; our tool must then reproduce it.
+- 2026-12-25: judge feasibility by what AI agents can build now, not by human developer-years. Estimate writing cost and verification cost separately.
+
+- 2026-12-25: the goal is a full modern Blender in an agentic coding language, driven by AI. Small slices are steps towards that, not the end goal.
+
+- 2026-12-25: blender-blood was only an agent-swarm demo (agy); Pavel expects us to do much better.
+
+## Working assumption (Sculta result still open)
+Do not extend the demo (confirmed by the audit). Use blender-blood for lessons and comparison only: it has no license, so do not copy its code without the author's permission. Code written here for the Windows port (`native/mf_muxer_win.c`, `native/metal_stub_win.c`) is ours.
+
+## Decisions
+- 2026-12-25: the name is BloodyBlender, public at `github.com/pavelkondratyukrepo/bloodyblender`.
+- 2026-12-25: license is GPL-3.0-or-later.
+- 2026-12-25: Pavel approved downloading Sculta 0.5.0 (`sculta-windows-x86_64.zip`) to test it and add it to the fair test as a third contestant. If it is good enough, consider building on it.
+- 2026-12-25: this folder (`blood testing`) is the new project. Pavel approved permanently deleting the `blender-blood/` clone once all four agents have finished.
+
+## Design
+`docs/CORE_DESIGN.md` is a first draft of the core and of a small spike with pass/fail tests. Nothing in it is built.
+
+## Next
+1. Move the reports to `docs/reports/`, (the MCP spike is already saved in `spikes/mcp/`).
+2. Delete the `blender-blood/` clone (approved). First check that the reports, spike and `archive/windows-port/` are safely outside it.
+3. Write `docs/PLAN.md`: core design, build order, checks against Blender, first milestone.

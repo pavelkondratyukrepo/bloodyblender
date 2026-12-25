@@ -1,0 +1,12 @@
+# Unlicensed demo and anything derived from it
+/blender-blood/
+/archive/
+
+.blood/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+__pycache__/

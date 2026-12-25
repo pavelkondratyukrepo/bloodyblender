@@ -1,0 +1,244 @@
+namespace bb
+
+/// A packed position, 12 bytes.
+@repr(C)
+@derive(Copy, Eq)
+pub struct P3 { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+/// Affine 3x4 matrix, row major.
+@derive(Copy)
+pub struct M34 { pub m: [f32; 12] }
+
+/// One half-edge pairing slot: open addressing, key 0 means free.
+@derive(Copy)
+priv struct Slot { key: u64 = 0, half: u32 = 0 }
+
+const NONE: u32 = 0xffffffff
+
+@overflow(wrap)
+priv fn mix(h: u64, v: u64) -> u64 { (h ^ v) * 0x100000001b3 }
+
+@overflow(wrap)
+priv fn next(s: u64) -> u64 {
+    let a = s ^ (s << 13)
+    let b = a ^ (a >> 7)
+    b ^ (b << 17)
+}
+
+priv fn xf(m: M34, p: P3) -> P3 {
+    P3 {
+        x: m.m[0] * p.x + m.m[1] * p.y + m.m[2] * p.z + m.m[3]
+        y: m.m[4] * p.x + m.m[5] * p.y + m.m[6] * p.z + m.m[7]
+        z: m.m[8] * p.x + m.m[9] * p.y + m.m[10] * p.z + m.m[11]
+    }
+}
+
+@inline(never)
+priv fn transform(m: M34, src: [P3], mut dst: [P3]) {
+    for i in 0..src.len() { dst[i] = xf(m, src[i]) }
+}
+
+@inline(never)
+priv fn transform_par(m: M34, src: [P3], mut dst: [P3]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut dst, 65536) { c, mut out =>
+        let base = c * 65536
+        for i in 0..out.len() { out[i] = xf(m, src[base + i]) }
+    }
+}
+
+priv fn hash_points(ps: [P3]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for p in ps {
+        h = mix(h, p.x.to_bits().to_u64())
+        h = mix(h, p.y.to_bits().to_u64())
+        h = mix(h, p.z.to_bits().to_u64())
+    }
+    h
+}
+
+/// Grid of `w` x `h` quads as triangles, with vertex ids and triangle order shuffled.
+priv fn grid(w: u64, h: u64) -> Vec<u32> {
+    let nv = (w + 1) * (h + 1)
+    let perm: Vec<u32> = Vec.from_fn(nv) { i => i.to_u32() }
+    let s: u64 = 88172645463325252
+    for k in 1..nv {
+        let i = nv - k
+        s = next(s)
+        let j = s % (i + 1)
+        let t = perm[i]
+        perm[i] = perm[j]
+        perm[j] = t
+    }
+    let nt = w * h * 2
+    let order: Vec<u32> = Vec.from_fn(nt) { i => i.to_u32() }
+    for k in 1..nt {
+        let i = nt - k
+        s = next(s)
+        let j = s % (i + 1)
+        let t = order[i]
+        order[i] = order[j]
+        order[j] = t
+    }
+    let out: Vec<u32> = Vec.filled(nt * 3, 0)
+    for t in 0..nt {
+        let o = order[t].to_u64()
+        let q = o / 2
+        let x = q % w
+        let y = q / w
+        let a = y * (w + 1) + x
+        let c = a + w + 1
+        let (i0, i1, i2) = if o % 2 == 0 { (a, a + 1, c) } else { (a + 1, c + 1, c) }
+        out[t * 3] = perm[i0]
+        out[t * 3 + 1] = perm[i1]
+        out[t * 3 + 2] = perm[i2]
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn slot_of(key: u64, mask: u64) -> u64 { ((key * 0x9e3779b97f4a7c15) >> 32) & mask }
+
+/// For each half-edge, the opposite half-edge or `NONE`.
+@inline(never)
+priv fn adjacency(tris: [u32]) -> Vec<u32> {
+    let n = tris.len()
+    let cap: u64 = 1
+    while cap < n * 2 { cap = cap * 2 }
+    let mask = cap - 1
+    let table: Vec<Slot> = Vec.filled(cap, Slot {})
+    let twin: Vec<u32> = Vec.filled(n, NONE)
+    for h in 0..n {
+        let next_h = if h % 3 == 2 { h - 2 } else { h + 1 }
+        let a = tris[h].to_u64() + 1
+        let b = tris[next_h].to_u64() + 1
+        let key = if a < b { (a << 32) | b } else { (b << 32) | a }
+        let i = slot_of(key, mask)
+        while true {
+            let e = table[i]
+            if e.key == 0 {
+                table[i] = Slot { key, half: h.to_u32() }
+                break
+            }
+            if e.key == key {
+                twin[h] = e.half
+                twin[e.half.to_u64()] = h.to_u32()
+                break
+            }
+            i = (i + 1) & mask
+        }
+    }
+    twin
+}
+
+/// The same with the standard map, as ordinary code would write it.
+@inline(never)
+priv fn adjacency_map(tris: [u32]) -> Vec<u32> {
+    let n = tris.len()
+    let table: Map<u64, u32> = Map.new()
+    let twin: Vec<u32> = Vec.filled(n, NONE)
+    for h in 0..n {
+        let next_h = if h % 3 == 2 { h - 2 } else { h + 1 }
+        let a = tris[h].to_u64()
+        let b = tris[next_h].to_u64()
+        let key = if a < b { (a << 32) | b } else { (b << 32) | a }
+        if table.lookup(key) is .Some(o) {
+            twin[h] = o
+            twin[o.to_u64()] = h.to_u32()
+        } else {
+            table.insert(key, h.to_u32())
+        }
+    }
+    twin
+}
+
+priv fn hash_u32(xs: [u32]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in xs { h = mix(h, x.to_u64()) }
+    h
+}
+
+/// Compute-bound kernel: escape count of one point.
+priv fn escape(ix: u64, w: u64, h: u64) -> u32 {
+    let cx = (ix % w).to_f32() / w.to_f32() * 3.0 - 2.25
+    let cy = (ix / w).to_f32() / h.to_f32() * 2.5 - 1.25
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let n: u32 = 0
+    while n < 256 {
+        let xx = x * x
+        let yy = y * y
+        if xx + yy > 4.0 { break }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+        n += 1
+    }
+    n
+}
+
+@inline(never)
+priv fn escapes(w: u64, h: u64, mut out: [u32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out, 4096) { c, mut row =>
+        let base = c * 4096
+        for i in 0..row.len() { row[i] = escape(base + i, w, h) }
+    }
+}
+
+@inline(never)
+priv fn escapes_serial(w: u64, h: u64, mut out: [u32]) {
+    for i in 0..out.len() { out[i] = escape(i, w, h) }
+}
+
+extern service Cycles { fn read() -> u64 = "bench_cycles"; }
+
+priv struct Mark { wall: u64, cpu: u64 }
+
+priv fn mark() -> Mark needs { Cycles } { Mark { wall: std.perf.now_ns(), cpu: Cycles.read() } }
+
+/// Prints `name wall_us megacycles hash`.
+priv fn say(name: str, m: Mark, hash: u64) needs { std.sys.Stdio, Cycles } {
+    let cpu = (Cycles.read() - m.cpu) / 1000000
+    let us = (std.perf.now_ns() - m.wall) / 1000
+    std.sys.Stdio.eprintln("$name $us $cpu $hash")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Cycles } {
+        let n: u64 = 5000000
+        let side: u64 = 1024
+        let src: Vec<P3> = Vec.from_fn(n) { i =>
+            P3 { x: (i % 1000).to_f32() * 0.01, y: (i % 777).to_f32() * 0.02, z: (i % 333).to_f32() * 0.03 }
+        }
+        let m = M34 { m: [0.8, -0.6, 0.0, 1.5, 0.6, 0.8, 0.0, -2.5, 0.0, 0.0, 1.1, 0.25] }
+        let dst: Vec<P3> = Vec.filled(n, P3 {})
+        let tris = grid(1000, 500)
+        let img: Vec<u32> = Vec.filled(side * side, 0)
+        transform_par(m, src, mut dst)
+        for _ in 0..2 {
+            let t = mark()
+            transform(m, src, mut dst)
+            say("transform", t, 0)
+            let h1 = hash_points(dst)
+            t = mark()
+            transform_par(m, src, mut dst)
+            say("transform_par", t, h1)
+            assert hash_points(dst) == h1
+            t = mark()
+            let tw = adjacency(tris)
+            say("adjacency", t, 0)
+            let h2 = hash_u32(tw)
+            t = mark()
+            let tm = adjacency_map(tris)
+            say("adjacency_std", t, h2)
+            assert hash_u32(tm) == h2
+            t = mark()
+            escapes_serial(side, side, mut img)
+            say("escape", t, 0)
+            let h3 = hash_u32(img)
+            t = mark()
+            escapes(side, side, mut img)
+            say("escape_par", t, h3)
+            assert hash_u32(img) == h3
+        }
+    }
+    0
+}

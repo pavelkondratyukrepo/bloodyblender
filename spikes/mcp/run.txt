@@ -1,0 +1,59 @@
+PASS initialize  [67 ms]
+PASS initialized notification gets no reply; ping works
+PASS tools/list  [1542 bytes]
+PASS scene_summary
+PASS add_primitive cube  [{"id": 3, "name": "P_cube", "faces": 6, "boundary_edges": 0, "non_manifold_edges": 0}]
+PASS add_primitive sphere  [{"id": 4, "name": "P_sphere", "faces": 512, "boundary_edges": 0, "non_manifold_edges": 0}]
+PASS add_primitive cylinder  [{"id": 5, "name": "P_cylinder", "faces": 34, "boundary_edges": 0, "non_manifold_edges": 0}]
+PASS add_primitive cone  [{"id": 6, "name": "P_cone", "faces": 33, "boundary_edges": 0, "non_manifold_edges": 0}]
+PASS add_primitive torus  [{"id": 7, "name": "P_torus", "faces": 384, "boundary_edges": 0, "non_manifold_edges": 0}]
+PASS add_primitive plane  [{"id": 8, "name": "P_plane", "faces": 1, "boundary_edges": 4, "non_manifold_edges": 0}]
+PASS add_primitive monkey  [{"id": 9, "name": "P_monkey", "faces": 148, "boundary_edges": 0, "non_manifold_edges": 0}]
+PASS non-ASCII name echoed
+PASS non-ASCII name stored  [11 objects]
+PASS escaped surrogate pair and string id
+PASS render_thumbnail  [31875 byte PNG]
+PASS export_glb  [101760 bytes, 12 nodes, 10 meshes]
+PASS export_glb keeps non-ASCII node name
+PASS bad arg: wrong type  [{"content": [{"type": "text", "text": "bad arguments: field `name`: expected str, found Token.Number at byte 25"}], "isError": true}]
+PASS bad arg: missing field  [{"content": [{"type": "text", "text": "bad arguments: field `name`: expected str, found Token.Missing at byte 0"}], "isError": true}]
+PASS bad arg: unknown field  [{"content": [{"type": "text", "text": "bad arguments: field `sise`: expected a known field, found Token.Str at byte 30"}], "isError": true}]
+PASS bad arg: unknown kind  [{"content": [{"type": "text", "text": "bad arguments: unknown kind 'teapot'; use cube, sphere, cylinder, cone, torus, plane or monkey"}], "isError": true}]
+PASS bad arg: size 0  [{"content": [{"type": "text", "text": "bad arguments: 'size' must be greater than 0"}], "isError": true}]
+PASS bad arg: 2-number location  [{"content": [{"type": "text", "text": "bad arguments: 'location' needs exactly 3 numbers, got 2"}], "isError": true}]
+PASS bad arg: duplicate name  [{"content": [{"type": "text", "text": "an object named 'P_cube' already exists (id 3)"}], "isError": true}]
+PASS bad arg: width range  [{"content": [{"type": "text", "text": "bad arguments: width and height must be 16-2048"}], "isError": true}]
+PASS bad arg: negative width  [{"content": [{"type": "text", "text": "bad arguments: field `width`: expected u32, found Token.Number at byte 10"}], "isError": true}]
+PASS bad arg: path traversal  [{"content": [{"type": "text", "text": "bad arguments: 'file' must be a plain file name"}], "isError": true}]
+PASS bad arg: absolute path  [{"content": [{"type": "text", "text": "bad arguments: 'file' must be a plain file name"}], "isError": true}]
+PASS unknown method  [{"jsonrpc": "2.0", "error": {"code": -32601, "message": "Method not found"}, "id": 27}]
+PASS unknown tool  [{"jsonrpc": "2.0", "error": {"code": -32602, "message": "unknown tool: nope_tool"}, "id": 28}]
+PASS tools/call without params  [{"jsonrpc": "2.0", "error": {"code": -32602, "message": "tools/call needs a string 'name'"}, "id": 29}]
+PASS malformed JSON  [{"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": null}]
+PASS not JSON  [{"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": null}]
+PASS invalid UTF-8  [{"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": null}]
+PASS no method  [{"jsonrpc": "2.0", "error": {"code": -32600, "message": "invalid JSON-RPC 2.0 request"}, "id": null}]
+PASS batch array  [{"jsonrpc": "2.0", "error": {"code": -32600, "message": "invalid JSON-RPC 2.0 request"}, "id": null}]
+PASS deep nesting  [{"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": null}]
+PASS blank lines skipped, CRLF accepted
+PASS split write, then two messages in one write
+PASS 5 MB request  [10000250 byte reply]
+PASS 5 MB response  [median 29.6 ms incl. client JSON parse]
+PASS alive after all errors
+PASS clean exit on EOF  [rc 0, 30 ms]
+PASS stdout holds only JSON-RPC lines  [46 lines]
+PASS stderr empty  [b'']
+PASS EOF mid-line: exits  [rc 0, replied True]
+  server hung up mid-write: [Errno 32] Broken pipe
+PASS over-long line: stops with an error, does not hang  [rc 2]
+cold start to initialize reply, 20 runs: median 87.2 ms, min 22.7, max 187.8
+ping, 500 calls: median 0.05 ms, p95 0.07, max 0.68
+tools/list, 200 calls: median 0.08 ms, p95 0.18, max 0.99
+scene_summary (3 objects), 200 calls: median 0.09 ms, p95 0.64, max 3.63
+render_thumbnail 512x384, 20 calls: median 20.00 ms, p95 74.25, max 74.25
+add_primitive cube, 200 calls: median 0.08 ms, p95 0.61, max 6.49
+scene_summary (203 objects), 50 calls: median 0.97 ms, p95 7.02, max 15.94
+  reply bytes 42368
+export_glb (201 meshes), 20 calls: median 5.90 ms, p95 43.30, max 43.30
+render_thumbnail 512x384 (203 objects), 10 calls: median 39.83 ms, p95 125.64, max 125.64
+FAILED: none

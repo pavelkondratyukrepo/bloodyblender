@@ -1,0 +1,13 @@
+{
+ "objects_compared": 479,
+ "meshes": 80,
+ "worst": {
+  "bbox_m": 6.807250976237356e-05,
+  "area_rel": 1.7671521885067985e-05,
+  "volume_rel": 0.00040269113328605943
+ },
+ "problems": [],
+ "weld_notes": [
+  "Plaza_Steps: 840 imported, 224 welded, 280 original vertices, 28 non-manifold edges after welding"
+ ]
+}

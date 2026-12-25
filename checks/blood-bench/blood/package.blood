@@ -1,0 +1,9 @@
+Package {
+    name: "bb"
+    version: "0.1.0"
+    entry: "bb.main"
+    ffi: Ffi {
+        symbols: ["bench_cycles"]
+        windows: Link { c_sources: ["cycles.c"] }
+    }
+}

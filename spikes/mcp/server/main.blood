@@ -1,0 +1,314 @@
+/// Spike: minimal MCP server over stdio, driving a real `blender_blood` scene.
+namespace bb_mcp
+
+const MAX_LINE: u64 = 16_777_216
+
+const TOOLS_JSON: str = r#"{"tools":[
+{"name":"scene_summary","description":"List every object with type, location and mesh counts. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+{"name":"add_primitive","description":"Add a mesh primitive. Units are metres, +Y is up. Returns the new object's id and mesh check.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["cube","sphere","cylinder","cone","torus","plane","monkey"]},"name":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0,"default":1},"location":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"color":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["kind","name"],"additionalProperties":false}},
+{"name":"render_thumbnail","description":"Rasterise the scene from an orbit camera and return a PNG.","inputSchema":{"type":"object","properties":{"width":{"type":"integer","minimum":16,"maximum":2048,"default":512},"height":{"type":"integer","minimum":16,"maximum":2048,"default":384},"yaw_deg":{"type":"number","default":45},"pitch_deg":{"type":"number","default":30}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+{"name":"export_glb","description":"Write the scene as <file>.glb inside the server's output folder.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"File name only, no folders"}},"required":["file"],"additionalProperties":false}}
+]}"#
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct AddArgs {
+    pub kind: str
+    pub name: str
+    pub size: Option<f64> = .None
+    pub location: Option<Vec<f64>> = .None
+    pub color: Option<Vec<f64>> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct RenderArgs {
+    pub width: Option<u32> = .None
+    pub height: Option<u32> = .None
+    pub yaw_deg: Option<f64> = .None
+    pub pitch_deg: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ExportArgs { pub file: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct NoArgs {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct BlobArgs { pub bytes: u64 }
+
+/// A tool failure the model can read and correct (`isError: true`).
+pub struct ToolError { pub msg: str }
+
+pub struct Srv {
+    pub scene: blender_blood.core.Scene
+    pub out_dir: str
+    pub debug_tools: bool = false
+}
+
+priv fn args_of<T: std.Json>(raw: [u8]) -> T fails { ToolError } {
+    try { std.json.decode_bytes<T>(raw)? } catch {
+        e => fail ToolError { msg: "bad arguments: ${e.format()}" }
+    }
+}
+
+priv fn vec3_of(v: Option<Vec<f64>>, field: str, dflt: math.Vec3) -> math.Vec3 fails { ToolError } {
+    match v {
+        .None => dflt
+        .Some(xs) => {
+            if xs.len() != 3 { fail ToolError { msg: "bad arguments: '$field' needs exactly 3 numbers, got ${xs.len()}" } }
+            math.Vec3.new(xs[0].to_f32(), xs[1].to_f32(), xs[2].to_f32())
+        }
+    }
+}
+
+/// Writes `{"content":[{"type":"text","text":..}],"structuredContent":..}` for a JSON object `body`.
+priv fn put_structured(mut out: std.bytes.Bytes, body: str) {
+    out.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut out, body)
+    out.push_str("}],\"structuredContent\":")
+    out.push_str(body)
+    out.push_str("}")
+}
+
+priv fn put_tool_error(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}],\"isError\":true}")
+}
+
+priv fn tool_summary(srv: Srv, mut out: std.bytes.Bytes) {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("scene", srv.scene.name)
+    w.field_u64("materials", srv.scene.materials.len())
+    w.key("objects")
+    w.begin_array()
+    for o in srv.scene.objects {
+        w.begin_object()
+        w.field_u64("id", o.id.index())
+        w.field_str("name", o.name)
+        match o.data {
+            blender_blood.core.ObjData.Mesh { mesh, .. } => {
+                let st = srv.scene.meshes[mesh.index()].counts()
+                w.field_str("type", "mesh")
+                w.field_u64("faces", st.faces.to_u64())
+                w.field_u64("non_manifold_edges", st.non_manifold_edges.to_u64())
+            }
+            blender_blood.core.ObjData.Light(_) => w.field_str("type", "light")
+            blender_blood.core.ObjData.Camera(_) => w.field_str("type", "camera")
+            _ => w.field_str("type", "other")
+        }
+        w.key("location")
+        w.begin_array()
+        w.f32(o.location.x)
+        w.f32(o.location.y)
+        w.f32(o.location.z)
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    let body = w.finish()
+    put_structured(mut out, body)
+}
+
+priv fn tool_add(mut srv: Srv, raw: [u8], mut out: std.bytes.Bytes) fails { ToolError } {
+    let a = args_of<AddArgs>(raw)?
+    let size = (a.size ?? 1.0).to_f32()
+    if !(size > 0.0f32) { fail ToolError { msg: "bad arguments: 'size' must be greater than 0" } }
+    let loc = vec3_of(a.location, "location", math.Vec3.ZERO)?
+    let col = vec3_of(a.color, "color", math.Vec3.splat(0.8f32))?
+    for o in srv.scene.objects {
+        if o.name == a.name { fail ToolError { msg: "an object named '${a.name}' already exists (id ${o.id.index()})" } }
+    }
+    let h = size * 0.5f32
+    let mesh = if a.kind == "cube" { blender_blood.core.prim_cube(size) }
+        else if a.kind == "sphere" { blender_blood.core.prim_uv_sphere(h, 32u32, 16u32) }
+        else if a.kind == "cylinder" { blender_blood.core.prim_cylinder(h, size, 32u32, true) }
+        else if a.kind == "cone" { blender_blood.core.prim_cone(h, 0.0f32, size, 32u32) }
+        else if a.kind == "torus" { blender_blood.core.prim_torus(h, h * 0.25f32, 32u32, 12u32) }
+        else if a.kind == "plane" { blender_blood.core.prim_plane(size) }
+        else if a.kind == "monkey" { blender_blood.core.prim_monkey(h) }
+        else { fail ToolError { msg: "bad arguments: unknown kind '${a.kind}'; use cube, sphere, cylinder, cone, torus, plane or monkey" } }
+    let st = mesh.counts()
+    let mat = srv.scene.add_material(blender_blood.core.MaterialDef {
+        name: "${a.name}_mat", base_color: color.Rgb { r: col.x, g: col.y, b: col.z },
+    })
+    let mid = srv.scene.add_mesh(move mesh)
+    let id = srv.scene.add_object(blender_blood.core.SceneObject {
+        id: blender_blood.core.ObjId.from_u32(0u32)
+        name: a.name.clone()
+        location: loc
+        data: blender_blood.core.ObjData.Mesh { mesh: mid, modifiers: Vec.new<blender_blood.core.Modifier>(), mat_slots: [mat] }
+    })
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("id", id.index())
+    w.field_str("name", a.name)
+    w.field_u64("faces", st.faces.to_u64())
+    w.field_u64("boundary_edges", st.boundary_edges.to_u64())
+    w.field_u64("non_manifold_edges", st.non_manifold_edges.to_u64())
+    w.end_object()
+    let body = w.finish()
+    put_structured(mut out, body)
+}
+
+priv fn tool_render(srv: Srv, raw: [u8], mut out: std.bytes.Bytes) fails { ToolError } {
+    let a = args_of<RenderArgs>(raw)?
+    let wd = a.width ?? 512u32
+    let ht = a.height ?? 384u32
+    if wd < 16u32 || wd > 2048u32 || ht < 16u32 || ht > 2048u32 {
+        fail ToolError { msg: "bad arguments: width and height must be 16-2048" }
+    }
+    let rs = blender_blood.render.build_render_scene(srv.scene)
+    let orb = blender_blood.studio.OrbitCamera {}
+    orb.yaw = (a.yaw_deg ?? 45.0).to_f32() * 0.0174532925f32
+    orb.pitch = std.num.clamp((a.pitch_deg ?? 30.0).to_f32() * 0.0174532925f32, -1.52f32, 1.52f32)
+    let bounds = math.Aabb.EMPTY
+    for p in rs.tri_v0 { bounds = bounds.expand(p) }
+    for p in rs.tri_v1 { bounds = bounds.expand(p) }
+    for p in rs.tri_v2 { bounds = bounds.expand(p) }
+    orb.frame_bounds(bounds)
+    let vp = orb.view_proj(wd.to_f32() / ht.to_f32())
+    let px: Vec<u8> = []
+    let zb: Vec<f32> = []
+    blender_blood.render.render_viewport_rgba(rs, vp, orb.to_transform().translation, wd, ht, .MaterialPreview, .None, ui.PixelOrder.Rgba8, mut px, mut zb)
+    let png = try { image.png_encode(image.Image { w: wd, h: ht, pixels: move px })? } catch {
+        _ => fail ToolError { msg: "PNG encode failed" }
+    }
+    out.push_str("{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"")
+    out.push_str(std.enc.base64_str(png, .Standard))
+    out.push_str("\"}]}")
+}
+
+priv fn tool_export(srv: Srv, raw: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { ToolError } {
+    let a = args_of<ExportArgs>(raw)?
+    if a.file.is_empty() || a.file.contains("/") || a.file.contains("\\") || a.file.contains(":") || a.file.contains("..") {
+        fail ToolError { msg: "bad arguments: 'file' must be a plain file name" }
+    }
+    let leaf = if a.file.ends_with(".glb") { a.file.clone() } else { "${a.file}.glb" }
+    let path = std.path.join(srv.out_dir, leaf)
+    let bytes = try { blender_blood.io.export_glb(srv.scene)? } catch {
+        blender_blood.io.IoError { msg } => fail ToolError { msg: "export failed: $msg" }
+    }
+    let n = bytes.len()
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch {
+        std.sys.IoError { path: p, .. } => fail ToolError { msg: "cannot write $p" }
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("path", path)
+    w.field_u64("bytes", n)
+    w.end_object()
+    let body = w.finish()
+    put_structured(mut out, body)
+}
+
+/// Test-only: returns `bytes` characters of text, to exercise large responses.
+priv fn tool_blob(raw: [u8], mut out: std.bytes.Bytes) fails { ToolError } {
+    let a = args_of<BlobArgs>(raw)?
+    out.push_str("{\"content\":[{\"type\":\"text\",\"text\":\"")
+    out.reserve(a.bytes + 64)
+    for i in 0..a.bytes { out.push_byte('a' + (i % 26).to_u8()) }
+    out.push_str("\"}]}")
+}
+
+priv fn call_tool(mut srv: Srv, name: str, args: [u8], mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { ToolError } {
+    if name == "scene_summary" {
+        let _ = args_of<NoArgs>(args)?
+        tool_summary(srv, mut out)
+    } else if name == "add_primitive" { tool_add(mut srv, args, mut out)? }
+    else if name == "render_thumbnail" { tool_render(srv, args, mut out)? }
+    else if name == "export_glb" { tool_export(srv, args, mut out)? }
+    else if name == "debug_blob" && srv.debug_tools { tool_blob(args, mut out)? }
+    else { return false }
+    true
+}
+
+priv fn tools_call(mut srv: Srv, id: jsonrpc.IdView, params: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let empty: str = "{}"
+    let c = std.json.Cursor.new(params)
+    let name = try { c.field("name")?.as_str()? } catch {
+        std.json.Bad { .. } => {
+            jsonrpc.encode_error_view_into(id, jsonrpc.RpcError.invalid_params("tools/call needs a string 'name'"), mut out)
+            return
+        }
+    }
+    let args: [u8] = try { match c.opt_field("arguments")? { .Some(f) => f.raw()?, .None => empty } } catch {
+        std.json.Bad { .. } => empty
+    }
+    let body = std.bytes.Bytes.new()
+    let known = try { call_tool(mut srv, name, args, mut body)? } catch {
+        ToolError { msg } => { body.clear(); put_tool_error(mut body, msg); true }
+    }
+    if !known {
+        jsonrpc.encode_error_view_into(id, jsonrpc.RpcError.invalid_params("unknown tool: $name"), mut out)
+        return
+    }
+    put_result(id, body, mut out)
+}
+
+priv fn put_result(id: jsonrpc.IdView, body: [u8], mut out: std.bytes.Bytes) {
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    jsonrpc.encode_id_view_into(id, mut out)
+    out.push_str(",\"result\":")
+    for b in body { if b != '\n' { out.push_byte(b) } }
+    out.push_str("}")
+}
+
+priv fn initialize_result(params: [u8]) -> str {
+    let want = try { std.json.Cursor.new(params).str_or("protocolVersion", "")? } catch { std.json.Bad { .. } => "" }
+    let ver = if want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" { want } else { "2025-11-25" }
+    "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bb_mcp\",\"version\":\"0.0.1\"}}"
+}
+
+/// Handles one line. Leaves `out` empty when nothing must be sent.
+pub fn handle_line(mut srv: Srv, line: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let req = try { jsonrpc.parse_request_view(line)? } catch {
+        jsonrpc.Error { code, message, .. } => {
+            jsonrpc.encode_error_into(jsonrpc.Id.null(), jsonrpc.RpcError.new(code, message.clone()), mut out)
+            return
+        }
+    }
+    let .Some(id) = req.id else { return }
+    if req.method_eq("initialize") { put_result(id, initialize_result(req.params_raw), mut out) }
+    else if req.method_eq("ping") { put_result(id, "{}", mut out) }
+    else if req.method_eq("tools/list") { put_result(id, TOOLS_JSON, mut out) }
+    else if req.method_eq("tools/call") { tools_call(mut srv, id, req.params_raw, mut out) }
+    else { jsonrpc.encode_error_view_into(id, jsonrpc.RpcError.method_not_found(), mut out) }
+}
+
+priv fn serve(mut srv: Srv) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let rd = std.io.StdinLineReader.new(std.io.Options.bounded(MAX_LINE))
+    let out = std.bytes.Bytes.new()
+    loop {
+        let next = try { rd.next_line_bytes()? } catch {
+            std.io.TooLong { max } => { std.sys.Stdio.eprintln("bb_mcp: line over $max bytes, stopping"); return 2u8 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bb_mcp: read failed: $path"); return 1u8 }
+        }
+        let .Some(line) = next else { return 0u8 }
+        if line.is_empty() { continue }
+        out.clear()
+        handle_line(mut srv, line, mut out)
+        if out.is_empty() { continue }
+        out.push_byte('\n')
+        let alive = try { std.sys.Stdio.write_out_or_broken_pipe(out)? } catch { std.sys.IoError { .. } => false }
+        if !alive { return 0u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let srv = Srv { scene: blender_blood.core.Scene.default_scene(), out_dir: "." }
+        let argv = std.os.args()
+        for a in argv {
+            if a == "--debug-tools" { srv.debug_tools = true } else { srv.out_dir = a.clone() }
+        }
+        serve(mut srv)
+    }
+}

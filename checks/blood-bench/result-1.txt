@@ -1,0 +1,28 @@
+ok: built bb.main -> bb.exe
+load from other programs, before/after each run:
+  blood  median  99%  max 100%
+  c      median 100%  max 100%
+  numpy  median 100%  max 100%
+machine was BUSY: wall times and *_par rows are provisional
+
+kernel        who      n  cpu min  cpu med  wall min  wall med   (ms)
+transform     blood   12      7.8      8.9       8.9      15.2
+transform     c       12      7.8      9.0       8.9      14.1
+transform     numpy    4        -        -      97.6     106.6
+              ratio         1.00x    0.98x     1.00x     1.08x
+transform_par blood   12     14.4     20.0       5.9       7.2
+transform_par c       12     13.1     20.3       6.0       8.3
+              ratio         1.11x    0.99x     0.99x     0.87x
+adjacency     blood   12    208.9    230.3     299.5     408.8
+adjacency     c       12    234.4    242.6     355.4     451.2
+adjacency     numpy    4        -        -     994.2    1219.6
+              ratio         0.89x    0.95x     0.84x     0.91x
+adjacency_std blood   12    382.2    436.0     596.6     730.2
+escape        blood   12    171.7    172.6     241.6     309.0
+escape        c       12    170.3    172.8     182.9     292.6
+              ratio         1.01x    1.00x     1.32x     1.06x
+escape_par    blood   12    192.5    192.9      48.4      75.6
+escape_par    c       12    195.6    196.4      52.0      87.7
+              ratio         0.98x    0.98x     0.93x     0.86x
+
+results: Blood and C hashes identical for every kernel

@@ -1,0 +1,43 @@
+/// Spike probes: snapshot cost, .blend/.glb round trip, loopback TCP. Not part of the server.
+namespace bb_mcp.probe
+
+priv fn count_mods(s: blender_blood.core.Scene) -> u64 {
+    let n: u64 = 0
+    for o in s.objects { if o.data is blender_blood.core.ObjData.Mesh { modifiers, .. } { n += modifiers.len() } }
+    n
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+priv fn describe(tag: str, s: blender_blood.core.Scene) needs { std.sys.Stdio } {
+    say("$tag: objects ${s.objects.len()} materials ${s.materials.len()} modifiers ${count_mods(s)} shader_graphs ${s.shader_graphs.len()} collections ${s.collections.len()} camera ${s.active_camera.is_some()}")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let s = blender_blood.core.Scene.new("big")
+        let m = blender_blood.core.prim_grid(10.0f32, 700u32, 700u32)
+        say("grid faces ${m.counts().faces}")
+        let _ = s.add_mesh(move m)
+        for _ in 0..3 {
+            let t0 = std.sys.Clock.now()
+            let c = s.clone()
+            let t1 = std.sys.Clock.now()
+            say("clone of scene with 1 mesh (${c.meshes[0].verts.len()} verts): ${(t1 - t0) / 1000} us")
+        }
+        let show = blender_blood.core.Scene.showcase_scene()
+        let t0 = std.sys.Clock.now()
+        let c2 = show.clone()
+        say("clone showcase (${c2.objects.len()} objects): ${(std.sys.Clock.now() - t0) / 1000} us")
+        describe("showcase original", show)
+        let g = try { blender_blood.io.import_gltf(blender_blood.io.export_glb(show)?, .None)? } catch {
+            blender_blood.io.IoError { msg } => { say("glb round trip failed: $msg"); return 1u8 }
+        }
+        describe("showcase after .glb round trip", g)
+        let b = try { blender_blood.io.import_blend(blender_blood.io.export_blend(show, false)?)? } catch {
+            blender_blood.io.IoError { msg } => { say("blend round trip failed: $msg"); return 1u8 }
+        }
+        describe("showcase after .blend round trip", b)
+        0u8
+    }
+}
