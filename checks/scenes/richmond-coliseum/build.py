@@ -19,6 +19,7 @@ import json
 import math
 import os
 import random
+import struct
 import sys
 import time
 
@@ -773,6 +774,10 @@ def setup_render(args):
     scene.render.resolution_percentage = args.scale
     scene.render.threads_mode, scene.render.threads = "FIXED", 2
     scene.render.image_settings.file_format = "PNG"
+    scene.render.metadata_input = "SCENE"
+    for prop in scene.render.bl_rna.properties:     # no file path, date or host name inside the PNGs
+        if prop.identifier.startswith("use_stamp"):
+            setattr(scene.render, prop.identifier, False)
     scene.view_settings.view_transform = "AgX"
     scene.view_settings.look = "AgX - Medium High Contrast"
     cy = scene.cycles
@@ -797,6 +802,20 @@ def setup_render(args):
         except TypeError as err:
             print("OptiX not available:", err)
     return used
+
+
+def strip_text_chunks(path):
+    """Cycles always writes its timings into the PNG; drop every text chunk."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    out, i = [data[:8]], 8
+    while i < len(data):
+        size, kind = struct.unpack(">I4s", data[i:i + 8])
+        if kind not in (b"tEXt", b"zTXt", b"iTXt"):
+            out.append(data[i:i + 12 + size])
+        i += 12 + size
+    with open(path, "wb") as fh:
+        fh.write(b"".join(out))
 
 
 # ------------------------------------------------------------------ statistics
@@ -935,6 +954,7 @@ def main():
         bpy.context.scene.render.filepath = os.path.join(args.out, name + ".png")
         t = time.time()
         bpy.ops.render.render(write_still=True)
+        strip_text_chunks(bpy.context.scene.render.filepath)
         print(f"RENDER {name} {time.time() - t:.2f} s on {device}, {args.samples} samples")
 
 

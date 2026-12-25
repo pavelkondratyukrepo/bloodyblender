@@ -12,7 +12,7 @@ Four agents are writing reports to `blender-blood/docs/port/`. When all are done
 3. `03-mcp.md`: DONE, already in `docs/reports/`
 4. `04-blood-platform.md`: is Blood ready for this?
 
-A fifth agent is building the reference scene in real Blender, in `checks/scenes/richmond-coliseum/`.
+The Richmond Coliseum reference scene is DONE in real Blender, in `checks/scenes/richmond-coliseum/`: 285,992 triangles, plan from OpenStreetMap, heights estimated from photos.
 
 A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum verified) and will write `docs/reports/05-sculta.md`.
 
@@ -25,7 +25,8 @@ A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum 
 - Blender MCP connection works (Blender 5.2.2, port 9876).
 
 ## Direction from Pavel
-- 2026-12-25: standing permission to commit, push and merge our own work. No outside code, reports or contributions without an OK from Pavel, because of AI poisoning. So building on Sculta's code would need explicit approval.
+- 2026-12-25: standing permission to commit, push and merge our own work. No outside code, reports or contributions without an OK from Pavel, because of AI poisoning.
+- 2026-12-25: approved using Sculta's code as a base, but rebuilt in Blood, not as Rust. Rules are in `CLAUDE.md`.
 - 2026-12-25: this is a curiosity and learning project. Worst case, it goes on GitHub for someone else to take over, so keep it understandable to a stranger. Publish only when Pavel asks.
 - 2026-12-25: keep going with, or at least explore further, a Blender for agents written in Blood. Sculta is a comparison and a source of ideas, not a reason to drop Blood by default.
 - 2026-12-25: many agents and a virus scan are sharing the PC. Treat timings taken now as rough, and rerun the ones that matter when it is quiet. Do not change antivirus settings.

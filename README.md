@@ -13,8 +13,16 @@ Blender is built around human hands: selections, modes, brushes, panels. Here AI
 - **A full copy of Blender is not realistic,** even with AI writing it. Blender has roughly 3.5 million lines of its own code (our estimate), and proving a copy correct is harder than typing it. A smaller tool for game assets looks possible in stages.
 - **Most of the AI-friendly ideas could be a Blender add-on.** A new application has to earn its place. For us, much of the reason is learning.
 - **An MCP server in Blood works on Windows.** Our prototype passed all 47 of its checks, but it ran on top of someone else's demo, and one bug in a command takes the whole program down.
-- **We are not first.** [Sculta](https://github.com/wrong-nebula/sculta) already offers AI-driven modelling in Rust. We are testing it.
+- **We are not first.** [Sculta](https://github.com/wrong-nebula/sculta) already offers AI-driven modelling in Rust. We are testing it, and plan to rebuild the parts that hold up in Blood, with credit. Its license (GPL-3.0-or-later) allows that.
 - **Blood is very new** and says it will break compatibility before 1.0. Whether it is fast enough is still being measured.
+
+## The test scene
+
+![Richmond Coliseum, rendered in Blender](checks/scenes/richmond-coliseum/reference/street_hero.png)
+
+**Real Blender made this picture, not our tool.** It is the Richmond Coliseum in Virginia, built by a script. Our tool has to reproduce it, step by step. The plan comes from OpenStreetMap; the heights are estimated from photos. [Details and known differences](checks/scenes/richmond-coliseum/README.md).
+
+Site geometry: © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
 
 ## What is here
 
@@ -24,7 +32,7 @@ Blender is built around human hands: selections, modes, brushes, panels. Here AI
 | `docs/reports/` | The research, including what could not be checked |
 | `docs/CORE_DESIGN.md` | Draft design and the first experiment, with pass/fail tests. Not built |
 | `docs/FAIR_TEST.md` | Rules for comparing this with Blender and Sculta. Not run |
-| `checks/` | Comparisons with real Blender 5.2.2, the Blood speed tests and the Richmond Coliseum test scene (in progress) |
+| `checks/` | Comparisons with real Blender 5.2.2, the Blood speed tests (in progress) and the Richmond Coliseum test scene |
 | `spikes/` | Throwaway prototypes, kept as evidence |
 
 ## How it is made
