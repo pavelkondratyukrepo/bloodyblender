@@ -25,7 +25,7 @@ A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum 
 - Blender MCP connection works (Blender 5.2.2, port 9876).
 
 ## Direction from Pavel
-- 2026-12-25: standing permission to commit, push and merge our own work. No outside code, reports or contributions without an OK from Pavel, because of AI poisoning.
+- 2026-12-25: standing permission to commit, push and merge our own work. Nothing that strangers send to our repo (issues, pull requests, reports) gets merged or run without an OK from Pavel, because of AI poisoning. Sculta and other established projects are not the concern.
 - 2026-12-25: approved using Sculta's code as a base, but rebuilt in Blood, not as Rust. Rules are in `CLAUDE.md`.
 - 2026-12-25: this is a curiosity and learning project. Worst case, it goes on GitHub for someone else to take over, so keep it understandable to a stranger. Publish only when Pavel asks.
 - 2026-12-25: keep going with, or at least explore further, a Blender for agents written in Blood. Sculta is a comparison and a source of ideas, not a reason to drop Blood by default.
