@@ -15,7 +15,9 @@ def cut(m, _):
 
 
 def misspell(m, rng):
-    w = m[0]; i = rng.randrange(len(w) - 1)
+    w = m[0]
+    if len(w) < 2: return w + "x"
+    i = rng.randrange(len(w) - 1)
     return w[:i] + w[i + 1] + w[i] + w[i + 2:]
 
 
