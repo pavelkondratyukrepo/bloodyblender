@@ -28,7 +28,7 @@ Blood against Clang `-O3` with the same algorithm, alternating runs, 10 samples 
 - NumPy, elapsed only: 98 ms for the transform and 903 ms for adjacency (minimums).
 - Blood kept its overflow and bounds checks on during these runs.
 - Three kernels are not a renderer. Known slow spots [R]: `push` loops are not vectorised (#2467), and large programs lose inlining unless built with `--lto thin` (#3423, one loop 4x slower).
-- Repeat on a quiet machine: `sh checks/blood-bench/rerun.sh` (about a minute).
+- **Repeated on a quieter PC** (`checks/blood-bench/result-2.txt`, median load from other programs 13 to 19%, 12 runs each). Median time taken, Blood against C: transform 1.08, the same on 8 threads 1.03, adjacency 0.90, compute loop 1.00, the same on 8 threads 0.98. Results were identical. The slow 8-thread transform in the table above came from the busy PC.
 
 ## Developer loop [M]
 
