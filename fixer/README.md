@@ -50,8 +50,12 @@ On the 51 test examples. "Compiles" means the compiler accepted a fix that diffe
 |---|---|---|---|---|
 | Qwen2.5-Coder 1.5B, rewrites the block | no | 2 | 3 | 46 |
 | Qwen2.5-Coder 1.5B, rewrites the block | yes | 5 | 1 | 45 |
+| Qwen2.5-Coder 1.5B, changed lines only | yes | 6 | 1 | 44 |
+| **Qwen2.5-Coder 7B in 8-bit, changed lines only** | yes | **15** | 4 | 32 |
 
 - In 5 of the 51, the mistake is outside the lines shown to the model, so about 46 is the most it can be expected to fix.
 - The scorer was checked with known answers: 51 of 51 for the original code, 0 of 51 for the unfixed code. That check found and fixed a scorer bug.
 - Asking only for the changed lines scored about the same on practice examples and was faster (4 of 52 exact, against 3 of 32), so later runs use it.
+- On those practice examples the 7B model repaired 13 of 52 exactly, against 4 for the 1.5B.
+- 51 examples is a small test: a difference of two or three could be chance.
 - It ended its answers by itself in 100 of 102 runs, so looping is not its problem. Weight editing has mostly helped with looping.

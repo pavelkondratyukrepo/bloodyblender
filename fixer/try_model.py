@@ -77,6 +77,7 @@ def load_int8(folder):
     model.model.rotary_emb = type(model.model.rotary_emb)(config).to("cuda")
     left = [k for k, t in [*model.named_parameters(), *model.named_buffers()] if t.is_meta]
     assert not left, f"not loaded: {left}"
+    torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()     # loading needs far more than running
     return model
 
 
