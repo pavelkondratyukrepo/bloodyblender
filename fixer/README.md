@@ -101,6 +101,17 @@ So the 36 of 51 above does **not** carry over to these. Two things made this tes
 - Training taught `let mut` to `let`, which was among the planted mistakes, and little that was not. 13 of the 40 programs ended at `fn main needs`, where `()` is missing: a mistake our script does not make on purpose.
 - In many of these errors the compiler already says what to write, so a few fixed rules might do as well as a model. Not tested.
 
+## Editing the weights directly
+`edit_weights.py` tried 280 single edits on the untrained 1.5B: switching off, weakening or strengthening one attention or MLP block. It then joined the eight that together made the right answers most likely on the practice examples.
+
+| Version | Practice loss (lower is better) | Test, exact of 51 | Broken code returned unchanged |
+|---|---|---|---|
+| Unedited | 0.462 | 4 | 31 |
+| **Edited** | **0.347** | **4** | 27 |
+| Same number of edits in random places, three draws | 0.595 to 0.648 | 5, 1, 1 | 18, 35, 13 |
+
+**It did not help.** The edits fitted the practice examples and nothing more. Changing the output scale, which is like changing the temperature, did not lower the loss at any of the four values tried. This is one small model and our own simpler method, not the published one, so it says little about their results. Training for 25 minutes reached 34.
+
 ## Is a fixer worth it for us?
 Probably not now. In 13 agent logs we found 55 different compiler errors, mostly wrong types, wrong names and wrong methods. Some, such as a field that does not exist, need knowledge of the project rather than of Blood. We did not measure how long each took to fix. A short table of wrong names went into our Blood skill instead.
 
