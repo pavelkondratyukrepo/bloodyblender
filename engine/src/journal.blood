@@ -1,0 +1,242 @@
+/// The engine's files on disk: the journal, a note of the operation in progress, and a lock.
+///
+/// Each line of the journal is `<length> <crc32c> <json>`. A line is written and flushed to the disk
+/// before the reply goes out, so every confirmed run is there after a crash. A line cut off at the end
+/// belongs to a run that was never confirmed, and is dropped; damage anywhere else stops the engine
+/// from opening the project, because guessing would lose confirmed work without a word.
+namespace bb
+
+const FORMAT: u64 = 1
+
+pub linear struct Disk {
+    pub dir: str
+    pub out: str
+    priv log: std.os.Fd
+    priv marks: std.os.Fd
+    priv lock: std.os.Fd
+    priv end: u64
+    /// Bytes of an unfinished line dropped when the journal was opened.
+    pub dropped: u64
+    /// The run that was in progress when the previous engine stopped, if any.
+    pub unfinished: str
+    /// Set when the journal could not be brought back to a good state after a failed write.
+    priv broken: bool
+}
+
+/// What to do when a test asks for a crash.
+pub struct Crash { pub kind: str = "", pub after: u64 = 0 }
+
+/// True once, on the call it was set up for.
+pub fn Crash.due(mut c: Crash, kind: str) -> bool {
+    if c.kind != kind || c.after == 0 { return false }
+    c.after -= 1
+    c.after == 0
+}
+
+priv fn cannot(what: str, e: std.sys.IoError) -> Fault { fault(.WriteFailed, "$what: ${e.kind.message()}") }
+
+priv fn put_line(json: [u8]) -> std.bytes.Bytes {
+    let line = std.bytes.Bytes.with_capacity(json.len + 32)
+    line.push_u64(json.len)
+    line.push_byte(' ')
+    line.push_hex(std.hash.crc32c(json).to_u64(), 8, .Lower)
+    line.push_byte(' ')
+    line.push_bytes(json)
+    line.push_byte('\n')
+    line
+}
+
+/// Reads the line starting at `at`: where its JSON is, or nothing if it is not a sound line.
+priv fn read_line(b: [u8], at: u64) -> Option<(u64, u64)> {
+    let p = at
+    let n: u64 = 0
+    let digits: u64 = 0
+    while p < b.len && b[p] >= '0' && b[p] <= '9' && digits < 12 {
+        n = n * 10 + (b[p] - '0').to_u64()
+        digits += 1
+        p += 1
+    }
+    if digits == 0 || p + 10 > b.len || b[p] != ' ' || b[p + 9] != ' ' { return .None }
+    let crc: u32 = 0
+    for k in (p + 1)..(p + 9) {
+        let .Some(d) = std.enc.hex_nibble(b[k]) else { return .None }
+        if b[k] >= 'A' && b[k] <= 'F' { return .None }
+        crc = crc * 16 + d.to_u32()
+    }
+    let from = p + 10
+    if from + n + 1 > b.len || b[from + n] != '\n' { return .None }
+    if std.hash.crc32c(b[from..from + n]) != crc { return .None }
+    .Some((from, from + n))
+}
+
+/// Splits a journal into its sound records and the length they cover.
+pub fn split_journal(b: [u8]) -> (Vec<(u64, u64)>, u64) fails { Fault } {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < b.len {
+        let .Some(r) = read_line(b, at) else {
+            // Only an unfinished last line may be dropped, and that never ends in a newline.
+            let ended = false
+            for k in at..b.len { if b[k] == '\n' { ended = true } }
+            if ended {
+                fail Fault { code: .Internal, message: "the journal is damaged at byte $at, in record ${out.len()}", hint: "nothing was changed; restore journal.log from a backup" }
+            }
+            break
+        }
+        out.push(r)
+        at = r.1 + 1
+    }
+    (move out, at)
+}
+
+priv fn write_exact(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len {
+        let n = std.sys.Fs.write_at(fd, at + done, bytes[done..])?
+        if n == 0 { fail std.sys.io(.UnexpectedEof, "journal") }
+        done += n
+    }
+}
+
+/// Opens the lock file and takes the lock. A previous engine may need a moment to let go.
+priv fn take_lock(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { e => fail cannot("cannot open the lock file", e) }
+    let tries: u64 = 0
+    loop {
+        let got = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        if got is .Ok(_) { return fd }
+        tries += 1
+        if tries > 60 {
+            std.sys.Fs.close_quiet(move fd)
+            fail Fault { code: .WriteFailed, message: "another engine has this project open", hint: "close it, or use another project folder" }
+        }
+        std.time.sleep(std.time.millis(50))
+    }
+}
+
+/// Opens a project folder, creating it if needed, and returns the journal's bytes for replay.
+pub fn Disk.open(dir: str, out: str) -> (Disk, std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail cannot("cannot create the project folder", e) }
+    std.sys.Fs.make_dir_all(out) catch { e => fail cannot("cannot create the output folder", e) }
+    let lock = take_lock(std.path.join(dir, "lock"))?
+    let log = std.sys.Fs.open(std.path.join(dir, "journal.log"), .ReadWriteCreate) catch {
+        e => {
+            std.sys.Fs.close_quiet(move lock)
+            fail cannot("cannot open the journal", e)
+        }
+    }
+    let marks = std.sys.Fs.open(std.path.join(dir, "inflight"), .ReadWriteCreate) catch {
+        e => {
+            std.sys.Fs.close_quiet(move log)
+            std.sys.Fs.close_quiet(move lock)
+            fail cannot("cannot open the progress file", e)
+        }
+    }
+    let d = Disk { dir: dir.clone(), out: out.clone(), log: move log, marks: move marks, lock: move lock, end: 0, dropped: 0, unfinished: "", broken: false }
+    let bytes = std.bytes.Bytes.new()
+    try { d.load(mut bytes)? } catch {
+        f => {
+            d.close()
+            fail f
+        }
+    }
+    (move d, move bytes)
+}
+
+priv fn Disk.load(mut d: Disk, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { Fault } {
+    let size = std.sys.Fs.size(d.log) catch { e => fail cannot("cannot read the journal", e) }
+    let raw = std.sys.Fs.read_exact_at(d.log, 0, size) catch { e => fail cannot("cannot read the journal", e) }
+    bytes.push_bytes(raw)
+    let (records, end) = split_journal(raw)?
+    d.end = end
+    if end < size {
+        d.dropped = size - end
+        std.sys.Fs.truncate(d.log, end) catch { e => fail cannot("cannot repair the journal", e) }
+        bytes.truncate(end)
+    }
+    if records.is_empty() {
+        let head = put_line(std.bytes.of_str("{\"bloody_journal\":$FORMAT}"))
+        write_exact(d.log, 0, head) catch { e => fail cannot("cannot start the journal", e) }
+        std.sys.Fs.sync(d.log, .Stable) catch { e => fail cannot("cannot start the journal", e) }
+        d.end = head.len()
+        bytes.push_bytes(head)
+    }
+    let had = std.sys.Fs.size(d.marks) catch { e => fail cannot("cannot read the progress file", e) }
+    let mark = std.sys.Fs.read_exact_at(d.marks, 0, std.num.min(had, MARK)) catch { e => fail cannot("cannot read the progress file", e) }
+    d.unfinished = std.text.from_utf8(mark) catch { std.Malformed { .. } => "" }
+    d.unfinished = d.unfinished.trim()
+}
+
+/// Adds a record and waits until it is on the disk. If that fails, the journal is as it was.
+pub fn Disk.append(mut d: Disk, json: str, mut crash: Crash) needs { std.sys.Fs } fails { Fault } {
+    if d.broken { fail Fault { code: .WriteFailed, message: "an earlier write to the journal failed, so no more changes are accepted", hint: "free some disk space and restart" } }
+    if crash.due("before_journal") { assert false }
+    let line = put_line(std.bytes.of_str(json))
+    if crash.due("torn_journal") {
+        write_exact(d.log, d.end, line.view_range(0, line.len() / 2)) catch { std.sys.IoError { .. } => () }
+        assert false
+    }
+    try {
+        write_exact(d.log, d.end, line)?
+        std.sys.Fs.sync(d.log, .Stable)?
+    } catch {
+        e => {
+            std.sys.Fs.truncate(d.log, d.end) catch { std.sys.IoError { .. } => { d.broken = true } }
+            fail cannot("the run was undone because the journal could not be written", e)
+        }
+    }
+    d.end += line.len()
+    if crash.due("after_journal") { assert false }
+}
+
+const MARK: u64 = 160
+
+/// Notes which operation is about to run. This does not wait for the disk: it has to survive the
+/// engine stopping, not the power failing.
+pub fn Disk.note(d: Disk, req: str, op: u64, name: str) needs { std.sys.Fs } fails { Fault } {
+    let line = std.bytes.Bytes.with_capacity(MARK)
+    if !req.is_empty() { line.push_str("$req $op ${clip(name)}") }
+    line.truncate(std.num.min(line.len(), MARK))
+    while line.len() < MARK { line.push_byte(' ') }
+    write_exact(d.marks, 0, line) catch { e => fail cannot("cannot write the progress file", e) }
+}
+
+pub fn Disk.close(move d: Disk) needs { std.sys.Fs } {
+    let Disk { log, marks, lock, .. } = move d
+    std.sys.Fs.close_quiet(move log)
+    std.sys.Fs.close_quiet(move marks)
+    std.sys.Fs.close_quiet(move lock)
+}
+
+/// Writes an exported file: first under a temporary name, then moved into place in one step.
+pub fn Disk.publish(d: Disk, f: PendingFile, dry: bool) needs { std.sys.Fs } fails { Fault } {
+    let path = std.path.join(d.out, f.name)
+    let there = std.sys.Fs.exists(path) catch { e => fail cannot("cannot look in the output folder", e) }
+    let taken = Fault { code: .FileExists, message: "'${f.name}' already exists", param: "file", given: f.name.clone(), hint: "choose another name, or pass overwrite: true" }
+    if there && !f.overwrite { fail taken }
+    if dry { return }
+    let temp = std.path.join(d.out, "${f.name}.part")
+    let result = try { put_file(temp, path, f)? } catch {
+        std.sys.IoError { kind, path: p } => {
+            std.sys.Fs.remove(temp) catch { std.sys.IoError { .. } => () }
+            if kind == .Exists && !f.overwrite { fail taken }
+            fail cannot("cannot write '${f.name}'", std.sys.IoError { kind, path: p })
+        }
+    }
+    result
+}
+
+priv fn put_file(temp: str, path: str, f: PendingFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(temp, .Truncate)?
+    let wrote = try {
+        std.sys.Fs.write_all(fd, f.bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.close(move fd)?
+    wrote?
+    if f.overwrite { std.sys.Fs.rename(temp, path)? } else {
+        // A hard link fails if the name is taken, so another program's file is never replaced.
+        std.sys.Fs.link_os(std.path.OsPath.from_str(temp), std.path.OsPath.from_str(path))?
+        std.sys.Fs.remove(temp)?
+    }
+}

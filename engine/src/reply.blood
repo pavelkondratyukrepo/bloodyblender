@@ -1,0 +1,359 @@
+/// What the agent reads back: short by default, with counts for whatever was left out.
+namespace bb
+
+const SHOWN: u64 = 20
+
+/// Rounds away the noise of 64-bit arithmetic, so 90.00000000000001 reads as 90.
+pub fn tidy(x: f64) -> f64 {
+    if x.abs() >= 1e6 { return x }
+    (x * 1e9).round() / 1e9 + 0.0
+}
+
+/// Areas and volumes keep 10 digits however small they are, so a tiny object never reads as empty.
+pub fn tidy_size(x: f64) -> f64 {
+    let a = x.abs()
+    if !(a > 1e-300) || a >= 1e15 { return x + 0.0 }
+    let unit: f64 = 1.0
+    while a * unit < 1e9 { unit *= 10.0 }
+    (x * unit).round() / unit
+}
+
+pub fn put_triple(mut w: std.json.Writer, key: str, v: V3) {
+    w.key(key)
+    w.begin_array()
+    w.f64(tidy(v.x))
+    w.f64(tidy(v.y))
+    w.f64(tidy(v.z))
+    w.end_array()
+}
+
+priv fn put_bounds(mut w: std.json.Writer, d: Derived) {
+    put_triple(mut w, "min_m", d.min)
+    put_triple(mut w, "max_m", d.max)
+}
+
+priv fn put_names(mut w: std.json.Writer, key: str, names: Vec<str>) {
+    w.key(key)
+    w.begin_array()
+    for i in 0..std.num.min(names.len(), SHOWN) { w.str(names[i]) }
+    w.end_array()
+    if names.len() > SHOWN { w.field_u64("${key}_not_shown", names.len() - SHOWN) }
+}
+
+/// Names of the fields that differ between two states of the same object.
+priv fn fields(a: Object, b: Object) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.name != b.name { out.push("name") }
+    if a.mesh != b.mesh { out.push("mesh") }
+    if a.loc != b.loc { out.push("location") }
+    if a.rot != b.rot { out.push("rotation") }
+    if a.scale != b.scale { out.push("scale") }
+    if a.parent != b.parent { out.push("parent") }
+    out
+}
+
+priv fn put_pair(mut w: std.json.Writer, key: str, a: f64, b: f64) {
+    w.key(key)
+    w.begin_array()
+    w.f64(tidy_size(a))
+    w.f64(tidy_size(b))
+    w.end_array()
+}
+
+/// Splits changes into created, changed and deleted, and writes each list. A slot whose old object
+/// was deleted and replaced appears as both deleted and created. `live` says the "after" side is the
+/// scene as it is now, so world bounds are known; `handles` is false for a dry run, whose new handles
+/// are not promised to anyone.
+pub fn write_changes(mut w: std.json.Writer, mut world: World, changes: Vec<Change>, live: bool, handles: bool) {
+    let created: Vec<u64> = []
+    let changed: Vec<u64> = []
+    let deleted: Vec<str> = []
+    for i in 0..changes.len() {
+        let c = changes[i]
+        match c.before {
+            .None => created.push(i)
+            .Some(b) => match c.after {
+                .None => deleted.push(b.name.clone())
+                .Some(a) => {
+                    if a.gen == b.gen { changed.push(i) }
+                    else {
+                        deleted.push(b.name.clone())
+                        created.push(i)
+                    }
+                }
+            }
+        }
+    }
+    w.key("created")
+    w.begin_array()
+    for k in 0..std.num.min(created.len(), SHOWN) {
+        let c = changes[created[k]]
+        let .Some(o) = c.after else { continue }
+        w.begin_object()
+        w.field_str("name", o.name)
+        if handles { w.field_str("handle", Handle { index: c.slot, gen: o.gen }.text()) }
+        let r = world.report(o.mesh)
+        w.field_u64("faces", r.faces)
+        if live { put_bounds(mut w, world.scene.derived[c.slot.to_u64()]) }
+        w.end_object()
+    }
+    w.end_array()
+    if created.len() > SHOWN { w.field_u64("created_not_shown", created.len() - SHOWN) }
+    w.key("changed")
+    w.begin_array()
+    for k in 0..std.num.min(changed.len(), SHOWN) {
+        let c = changes[changed[k]]
+        let .Some(o) = c.after else { continue }
+        let .Some(b) = c.before else { continue }
+        w.begin_object()
+        w.field_str("name", o.name)
+        w.field_str("handle", Handle { index: c.slot, gen: o.gen }.text())
+        w.key("fields")
+        w.begin_array()
+        for f in fields(b, o) { w.str(f) }
+        w.end_array()
+        if b.mesh != o.mesh {
+            let r0 = world.report(b.mesh)
+            let r1 = world.report(o.mesh)
+            w.key("faces")
+            w.begin_array()
+            w.u64(r0.faces)
+            w.u64(r1.faces)
+            w.end_array()
+            put_pair(mut w, "mesh_volume_m3", r0.volume, r1.volume)
+        }
+        if live { put_bounds(mut w, world.scene.derived[c.slot.to_u64()]) }
+        w.end_object()
+    }
+    w.end_array()
+    if changed.len() > SHOWN { w.field_u64("changed_not_shown", changed.len() - SHOWN) }
+    put_names(mut w, "deleted", deleted)
+}
+
+/// The reply to a run or an undo, written while it is still staged.
+pub fn write_staged(mut w: std.json.Writer, mut e: Engine, s: Staged, status: str, file: str) {
+    let dry = status == "dry_run"
+    w.begin_object()
+    w.field_str("status", if s.changes.is_empty() && !dry { "unchanged" } else { status })
+    w.field_u64("revision", if dry || s.changes.is_empty() { e.revision() } else { e.revision() + 1 })
+    w.field_str("scene_hash", e.world.scene.hash.hex())
+    if s.undo_to is .Some(to) { w.field_u64("same_as_revision", to) }
+    write_changes(mut w, mut e.world, s.changes, true, !dry)
+    if e.world.file is .Some(f) {
+        w.key("file")
+        w.begin_object()
+        w.field_str("path", file)
+        w.field_u64("bytes", f.bytes.len())
+        w.field_u64("tris", f.tris)
+        w.end_object()
+    }
+    w.field_u64("objects_reevaluated", s.evaluated)
+    w.field_u64("stored_bytes", s.stored_bytes)
+    put_names(mut w, "warnings", s.warnings)
+    w.end_object()
+}
+
+pub fn write_summary(mut w: std.json.Writer, mut e: Engine) {
+    let meshes: Set<u32> = Set.new()
+    let tris: u64 = 0
+    let lo = v3(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+    let hi = lo.times(-1.0)
+    let names: Vec<str> = []
+    for k in 0..e.world.scene.used.len() {
+        if !e.world.scene.used[k] { continue }
+        let mesh = e.world.scene.obj(k.to_u32()).mesh
+        names.push(e.world.scene.obj(k.to_u32()).name.clone())
+        meshes.insert(mesh)
+        let r = e.world.report(mesh)
+        tris += r.tris
+        lo = lo.lower(e.world.scene.derived[k].min)
+        hi = hi.upper(e.world.scene.derived[k].max)
+    }
+    w.begin_object()
+    w.field_u64("revision", e.revision())
+    w.field_str("scene_hash", e.world.scene.hash.hex())
+    if !e.notice.is_empty() { w.field_str("notice", e.notice) }
+    w.field_str("units", "metres, degrees, Z up")
+    w.field_u64("objects", names.len())
+    w.field_u64("meshes", meshes.len())
+    w.field_u64("tris", tris)
+    if !names.is_empty() {
+        put_triple(mut w, "min_m", lo)
+        put_triple(mut w, "max_m", hi)
+    }
+    put_names(mut w, "names", names)
+    w.field_u64("stored_bytes", e.world.store.bytes)
+    w.end_object()
+}
+
+pub fn write_list(mut w: std.json.Writer, mut e: Engine, part: str, offset: u64, limit: u64) {
+    w.begin_object()
+    w.field_u64("revision", e.revision())
+    w.key("objects")
+    w.begin_array()
+    let seen: u64 = 0
+    for k in 0..e.world.scene.used.len() {
+        if !e.world.scene.used[k] { continue }
+        let i = k.to_u32()
+        let o = e.world.scene.obj(i).to_owned()
+        if !part.is_empty() && !o.name.contains(part) { continue }
+        seen += 1
+        if seen <= offset || seen > offset + limit { continue }
+        w.begin_object()
+        w.field_str("name", o.name)
+        w.field_str("handle", e.world.scene.handle(i).text())
+        if o.parent is .Some(p) { w.field_str("parent", e.world.scene.obj(p.index).name) }
+        put_triple(mut w, "location_m", o.loc)
+        put_bounds(mut w, e.world.scene.derived[k])
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("matching", seen)
+    if seen > offset + limit { w.field_u64("next_offset", offset + limit) }
+    w.end_object()
+}
+
+pub fn write_report(mut w: std.json.Writer, r: Report) {
+    w.begin_object()
+    w.field_u64("verts", r.verts)
+    w.field_u64("edges", r.edges)
+    w.field_u64("faces", r.faces)
+    w.field_u64("tris", r.tris)
+    w.field_bool("closed", r.is_closed())
+    w.field_u64("open_edges", r.open_edges)
+    w.field_u64("non_manifold_edges", r.crowded_edges)
+    w.field_u64("winding_faults", r.winding_faults)
+    w.field_u64("pinched_verts", r.pinched_verts)
+    w.field_u64("degenerate_faces", r.degenerate_faces)
+    w.field_u64("doubled_verts", r.doubled_verts)
+    w.field_f64("area_m2", tidy_size(r.area))
+    w.field_f64("volume_m3", tidy_size(r.volume))
+    put_triple(mut w, "min_m", r.min)
+    put_triple(mut w, "max_m", r.max)
+    w.end_object()
+}
+
+pub fn write_object(mut w: std.json.Writer, mut e: Engine, slot: u32) {
+    let o = e.world.scene.obj(slot).to_owned()
+    w.begin_object()
+    w.field_u64("revision", e.revision())
+    w.field_str("name", o.name)
+    w.field_str("handle", e.world.scene.handle(slot).text())
+    w.key("parent")
+    if o.parent is .Some(p) { w.str(e.world.scene.obj(p.index).name) } else { w.null() }
+    let kids: Vec<str> = []
+    for c in e.world.scene.children[slot.to_u64()] { kids.push(e.world.scene.obj(c).name.clone()) }
+    put_names(mut w, "children", kids)
+    put_triple(mut w, "location_m", o.loc)
+    put_triple(mut w, "rotation_deg", o.rot.to_euler_deg())
+    put_triple(mut w, "scale", o.scale)
+    let d = e.world.scene.derived[slot.to_u64()]
+    w.key("in_scene")
+    w.begin_object()
+    put_triple(mut w, "origin_m", d.world.t)
+    put_bounds(mut w, d)
+    let r = e.world.report(o.mesh)
+    w.field_f64("volume_m3", tidy_size(r.volume * d.world.det().abs()))
+    w.end_object()
+    w.field_u64("mesh_shared_by", e.world.sharing(o.mesh).len())
+    w.field_str("mesh_hash", e.world.store.meshes[o.mesh.to_u64()].fp.hex())
+    w.key("face_tags")
+    w.begin_object()
+    let m = e.world.store.load(o.mesh)
+    for i in 0..m.tag_names.len() {
+        let n: u64 = 0
+        for t in m.tags { if (t & (1u32 << i.to_u32())) != 0 { n += 1 } }
+        w.field_u64(m.tag_names[i], n)
+    }
+    w.end_object()
+    w.key("mesh_before_transform")
+    write_report(mut w, r)
+    w.end_object()
+}
+
+/// Checks one object, or all of them and the engine's own record of the scene.
+pub fn write_check(mut w: std.json.Writer, mut e: Engine, only: Option<u32>) {
+    let checked: u64 = 0
+    let problems: u64 = 0
+    w.begin_object()
+    w.field_u64("revision", e.revision())
+    w.key("problems")
+    w.begin_array()
+    for k in 0..e.world.scene.used.len() {
+        let i = k.to_u32()
+        if !e.world.scene.used[k] || (only is .Some(x) && x != i) { continue }
+        checked += 1
+        let mesh = e.world.scene.obj(i).mesh
+        let strict = e.world.scene.obj(i).strict
+        // Checked afresh from the stored arrays; the remembered result must agree.
+        let r = check_mesh(e.world.store.load(mesh))
+        let faults = r.faults(strict)
+        let old = e.world.report(mesh)
+        if old.volume != r.volume || old.edges != r.edges { faults.push("the stored check result is out of date") }
+        if faults.is_empty() { continue }
+        problems += 1
+        if problems > SHOWN { continue }
+        w.begin_object()
+        w.field_str("object", e.world.scene.obj(i).name)
+        put_names(mut w, "faults", faults)
+        w.end_object()
+    }
+    if only.is_none() && e.world.scene.audit(e.world.store) is .Some(why) {
+        // Not something wrong with the scene, but with the engine's own books.
+        problems += 1
+        w.begin_object()
+        w.field_str("object", "")
+        put_names(mut w, "faults", ["internal: $why"])
+        w.end_object()
+    }
+    w.end_array()
+    w.field_bool("ok", problems == 0)
+    w.field_u64("objects_checked", checked)
+    w.field_u64("objects_with_problems", problems)
+    if only is .Some(x) {
+        w.key("mesh_before_transform")
+        let mesh = e.world.scene.obj(x).mesh
+        let r = e.world.report(mesh)
+        write_report(mut w, r)
+    }
+    w.key("not_checked")
+    w.begin_array()
+    w.str("a surface passing through itself")
+    w.str("objects overlapping each other")
+    w.str("UVs, which do not exist yet")
+    w.end_array()
+    w.end_object()
+}
+
+pub fn write_history(mut w: std.json.Writer, e: Engine, limit: u64) {
+    w.begin_object()
+    w.field_u64("revision", e.revision())
+    w.key("revisions")
+    w.begin_array()
+    let n = e.revs.len()
+    let first = if n > limit { n - limit } else { 0u64 }
+    for back in 0..(n - first) {
+        let k = n - 1 - back
+        let r = e.revs[k]
+        w.begin_object()
+        w.field_u64("revision", k)
+        if !r.label.is_empty() { w.field_str("label", r.label) }
+        if r.undo_to is .Some(to) { w.field_u64("undo_to", to) } else { w.field_u64("ops", r.ops) }
+        w.field_u64("objects_touched", r.changes.len())
+        w.field_str("scene_hash", r.hash.hex())
+        w.end_object()
+    }
+    w.end_array()
+    if first > 0 { w.field_u64("older_not_shown", first) }
+    w.end_object()
+}
+
+pub fn write_compare(mut w: std.json.Writer, mut e: Engine, from: u64, to: u64) {
+    let changes = e.compare(from, to)
+    w.begin_object()
+    w.field_u64("from", from)
+    w.field_u64("to", to)
+    w.field_bool("same", e.revs[from].hash == e.revs[to].hash)
+    write_changes(mut w, mut e.world, changes, false, true)
+    w.end_object()
+}

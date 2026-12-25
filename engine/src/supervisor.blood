@@ -1,0 +1,213 @@
+/// The process the agent talks to. It holds no scene: it passes each line to an engine process and,
+/// when that stops, starts another, works out what became of the request, and tells the agent.
+///
+/// A bug such as an integer overflow ends a Blood program at once and cannot be caught inside it, so
+/// this has to be a second process.
+namespace bb
+
+/// What the engine said when it started.
+struct Ready { ok: bool, reason: str, revision: u64, hash: str, last_req: str, stopped_req: str, stopped_op: u64, stopped_name: str }
+
+/// A request that has been read but not answered.
+struct Pending { line: Vec<u8>, req: str, sent: u64 }
+
+priv fn text_of(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+priv fn count_of(v: std.json.Value, key: str) -> u64 { if v.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloody: $text") }
+
+/// The next line from the engine, or nothing once it has stopped.
+priv fn hear(mut child: std.sys.IoChild, mut lines: Lines) -> Option<Vec<u8>> {
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        match lines.next() {
+            .Text { bytes } => return .Some(bytes)
+            .TooLong => return .None
+            .NeedMore => {
+                chunk.clear()
+                let n = try { child.read_stdout_some(mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+                if n == 0 { return .None }
+                lines.feed(chunk)
+            }
+        }
+    }
+}
+
+priv fn read_ready(line: Option<Vec<u8>>) -> Ready {
+    let r = Ready { ok: false, reason: "it stopped before it was ready", revision: 0, hash: "", last_req: "", stopped_req: "", stopped_op: 0, stopped_name: "" }
+    let .Some(bytes) = line else { return r }
+    let v = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => return r }
+    if v.get_view("error") is .Some(e) {
+        r.reason = text_of(e, "message")
+        let hint = text_of(e, "hint")
+        if !hint.is_empty() { r.reason.push("; $hint") }
+        return r
+    }
+    r.ok = v.get_view("ready").is_some()
+    r.revision = count_of(v, "revision")
+    r.hash = text_of(v, "scene_hash")
+    r.last_req = text_of(v, "last_req")
+    r.stopped_req = text_of(v, "stopped_req")
+    r.stopped_op = count_of(v, "stopped_op")
+    r.stopped_name = text_of(v, "stopped_name")
+    r
+}
+
+/// Answers a request in the engine's place. Tool calls get a tool error, so the agent can read it.
+priv fn answer(line: [u8], json: str, failed: bool, why: str) -> bool needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.new()
+    let r = try { jsonrpc.parse_request_view(line)? } catch {
+        jsonrpc.Error { code, message, .. } => {
+            jsonrpc.encode_error_into(jsonrpc.Id.null(), jsonrpc.RpcError.new(code, message.clone()), mut out)
+            return send(out)
+        }
+    }
+    let .Some(id) = r.id else { return true }
+    if r.method_eq("tools/call") { put_reply(id, json, failed, mut out) }
+    else { jsonrpc.encode_error_view_into(id, jsonrpc.RpcError.new(-32000, why.clone()), mut out) }
+    send(out)
+}
+
+/// Decides what became of the request that was open when the engine stopped. True if it was answered;
+/// false if it is safe to send again.
+priv fn resolve_pending(p: Pending, r: Ready) -> bool needs { std.sys.Stdio } {
+    if !p.req.is_empty() && r.last_req == p.req {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("status", "committed")
+        w.field_u64("revision", r.revision)
+        w.field_str("scene_hash", r.hash)
+        w.field_str("notice", "The engine stopped after saving this and before it could reply. It was restarted and the change is in the scene. Do not run it again; use history or query to see it.")
+        w.end_object()
+        let _ = answer(p.line, w.finish(), false, "")
+        return true
+    }
+    if !p.req.is_empty() && r.stopped_req == p.req {
+        let f = Fault {
+            code: .EngineStopped
+            message: "The engine crashed while running this. It was restarted with everything saved before; nothing from this request was applied."
+            hint: "This is a bug in the engine. The scene is at revision ${r.revision}. Try the operations before this one separately, or do it another way. If the request exported a file, that file may exist."
+            op_index: .Some(r.stopped_op)
+            op_name: r.stopped_name.clone()
+        }
+        let _ = answer(p.line, fault_json(f), true, "the engine crashed")
+        return true
+    }
+    if p.sent < 2 { return false }
+    let f = Fault { code: .EngineStopped, message: "The engine crashed twice on this request. It was restarted with everything saved before.", hint: "This is a bug in the engine. The scene is at revision ${r.revision}." }
+    let _ = answer(p.line, fault_json(f), true, "the engine crashed twice on this request")
+    true
+}
+
+/// The next request from the agent, or nothing at the end of input.
+priv fn next_request(mut lines: Lines) -> Option<Vec<u8>> needs { std.sys.Stdio } {
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        match lines.next() {
+            .Text { bytes } => { if !bytes.is_empty() { return .Some(bytes) } }
+            .TooLong => {
+                let out = std.bytes.Bytes.new()
+                jsonrpc.encode_error_into(jsonrpc.Id.null(), jsonrpc.RpcError.new(-32600, "a request may be at most $MAX_LINE bytes"), mut out)
+                let _ = send(out)
+            }
+            .NeedMore => {
+                chunk.clear()
+                let n = try { std.sys.Stdio.read_in(mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+                if n == 0 { return .None }
+                lines.feed(chunk)
+            }
+        }
+    }
+}
+
+priv fn start_engine(dir: str, out: str, crash: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "engine")
+    std.sys.arg(mut cmd, dir)
+    std.sys.arg(mut cmd, out)
+    if !crash.is_empty() { std.sys.arg(mut cmd, crash) }
+    let how = std.sys.SpawnOptions.piped()
+    how.stderr = .Inherit
+    std.sys.spawn_io(cmd, how)?
+}
+
+/// Serves until the agent closes the connection.
+pub fn supervise(dir: str, out: str, crash: str) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Random } {
+    let token = std.enc.hex_str(std.sys.Random.bytes(8) catch { std.os.Errno { .. } => {
+        say("no random numbers available")
+        return 1u8
+    } })
+    let input = Lines.new(MAX_LINE)
+    let pending = Pending { line: [], req: "", sent: 0 }
+    let count: u64 = 0
+    let first = true
+    // One turn of this loop is the life of one engine process.
+    loop {
+        let child = start_engine(dir, out, if first { crash } else { "" }) catch {
+            e => {
+                say("cannot start the engine: ${e.kind.message()}")
+                return 1u8
+            }
+        }
+        let replies = Lines.new(MAX_LINE * 16)
+        let ready = read_ready(hear(mut child, mut replies))
+        if !ready.ok {
+            child.abort()
+            say("the engine could not start: ${ready.reason}")
+            if !pending.line.is_empty() {
+                let f = Fault { code: .EngineStopped, message: "The engine could not start: ${ready.reason}." }
+                let _ = answer(pending.line, fault_json(f), true, f.message)
+            }
+            // Wait for a request before trying again, so that a lasting problem does not spin.
+            let .Some(line) = next_request(mut input) else { return 1u8 }
+            pending = Pending { line, req: "", sent: 0 }
+            first = false
+            continue
+        }
+        first = false
+        say("engine running, process ${child.pid()}, revision ${ready.revision}")
+        if !pending.line.is_empty() && resolve_pending(pending, ready) { pending.line.clear() }
+        let alive = true
+        while alive {
+            if pending.line.is_empty() {
+                let .Some(line) = next_request(mut input) else {
+                    child.close_stdin()
+                    child.wait() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+                    return 0u8
+                }
+                pending.line = line
+                pending.sent = 0
+            }
+            count += 1
+            pending.req = "$token-$count"
+            pending.sent += 1
+            let msg = std.bytes.Bytes.with_capacity(pending.line.len() + 40)
+            msg.push_str(pending.req)
+            msg.push_byte(' ')
+            msg.push_bytes(pending.line)
+            msg.push_byte('\n')
+            let went = try { child.write_all(msg)?; true } catch { std.sys.IoError { .. } => false }
+            let reply: Option<Vec<u8>> = if went { hear(mut child, mut replies) } else { .None }
+            match reply {
+                .Some(bytes) => {
+                    if !bytes.is_empty() && !send(bytes) {
+                        child.close_stdin()
+                        child.wait() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+                        return 0u8
+                    }
+                    pending.line.clear()
+                }
+                .None => { alive = false }
+            }
+        }
+        let how = child.wait_within(5_000_000_000) catch { std.sys.IoError { .. } => .None }
+        if how is .Some(exit) {
+            say("the engine stopped ($exit); restarting it")
+            let _ = child.wait() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+        } else {
+            say("the engine no longer answers; replacing it")
+            child.abort()
+        }
+    }
+}

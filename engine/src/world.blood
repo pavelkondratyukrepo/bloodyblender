@@ -1,0 +1,239 @@
+/// Meshes and objects together, and the operations on them. Every change goes through `World.set`,
+/// which remembers what was there, so a failed or previewed run is taken back exactly.
+namespace bb
+
+/// What a slot held before the current run touched it.
+pub struct Touch { pub slot: u32, pub gen: u32, pub object: Option<Object> }
+
+/// A file to write once the run has passed every check.
+pub struct PendingFile { pub name: str, pub overwrite: bool, pub bytes: Vec<u8>, pub tris: u64 }
+
+pub struct World {
+    pub store: Store
+    pub scene: Scene
+    priv touched: Vec<Touch>
+    priv seen: Set<u32>
+    priv mark: Mark
+    pub warnings: Vec<str>
+    pub file: Option<PendingFile>
+    /// Set while the journal is replayed: files were written the first time.
+    pub replaying: bool
+}
+
+pub const MAX_STORE: u64 = 4_294_967_296
+
+pub fn World.new() -> World {
+    let store = Store.new()
+    let mark = store.mark()
+    World { store: move store, scene: Scene.new(), touched: [], seen: Set.new(), mark, warnings: [], file: .None, replaying: false }
+}
+
+pub fn World.begin(mut w: World) {
+    w.touched.clear()
+    w.seen = Set.new()
+    w.mark = w.store.mark()
+    w.warnings.clear()
+    w.file = .None
+}
+
+/// Bytes stored when the current run began.
+pub fn World.stored_before(w: World) -> u64 { w.mark.bytes }
+
+pub fn World.set(mut w: World, slot: u32, move new: Option<Object>) {
+    let gen = if slot.to_u64() < w.scene.gens.len() { w.scene.gens[slot.to_u64()] } else { 0u32 }
+    let old = w.scene.set(slot, move new, w.store)
+    if w.seen.insert(slot) { w.touched.push(Touch { slot, gen, object: move old }) }
+}
+
+/// The slots this run touched and what they held before.
+pub fn World.touches(w: World) -> [Touch] { w.touched.view_of() }
+
+/// Puts everything back as it was at `begin`, including the next handles and the mesh store.
+pub fn World.abort(mut w: World) {
+    let back = std.mem.take(mut w.touched)
+    for t in move back {
+        let slot = t.slot
+        let gen = t.gen
+        w.scene.set(slot, t.object.clone(), w.store)
+        w.scene.gens[slot.to_u64()] = gen
+    }
+    w.scene.evaluate(w.store)
+    w.store.rollback(w.mark)
+    w.begin()
+}
+
+priv fn World.warn(mut w: World, text: str) { if w.warnings.len() < 20 { w.warnings.push(text.clone()) } }
+
+priv fn World.create(mut w: World, move o: Object) -> u32 fails { Fault } {
+    if w.scene.count >= MAX_OBJECTS { fail fault(.LimitReached, "a scene holds at most $MAX_OBJECTS objects") }
+    let h = w.scene.next_handle()
+    o.gen = h.gen
+    w.set(h.index, .Some(move o))
+    h.index
+}
+
+priv fn parent_of(w: World, a: Args) -> Option<Handle> fails { Fault } {
+    match a.get("parent") {
+        .Some(.Object(slot)) => .Some(w.scene.handle(slot))
+        .Some(.Null) => .None
+        _ => fail fault(.Internal, "parent was not read")
+    }
+}
+
+priv fn World.add(mut w: World, a: Args, move d: MeshData) fails { Fault } {
+    let mesh = w.store.put(d, .None)
+    let o = Object {
+        name: a.text("name")?
+        gen: 0
+        mesh
+        loc: a.vec("location_m")?
+        rot: Quat.from_euler_deg(a.vec("rotation_deg")?)
+        scale: a.vec("scale")?
+        parent: parent_of(w, a)?
+        strict: .Closed
+    }
+    let _ = w.create(move o)?
+}
+
+priv fn check_faces(n: u64) fails { Fault } {
+    if n > MAX_FACES {
+        fail Fault { code: .LimitReached, message: "the mesh would have $n faces", given: "$n", allowed: "at most $MAX_FACES faces in one mesh" }
+    }
+}
+
+priv fn do_transform(mut w: World, a: Args) fails { Fault } {
+    let slot = a.slot("target")?
+    let o = w.scene.obj(slot).to_owned()
+    let given = false
+    if a.get("location_m").is_some() { o.loc = a.vec("location_m")?; given = true }
+    if a.get("rotation_deg").is_some() { o.rot = Quat.from_euler_deg(a.vec("rotation_deg")?); given = true }
+    if a.get("scale").is_some() { o.scale = a.vec("scale")?; given = true }
+    if a.get("parent").is_some() {
+        given = true
+        o.parent = parent_of(w, a)?
+        if o.parent is .Some(p) && w.scene.is_above(slot, p.index) {
+            let up = w.scene.obj(p.index).name.clone()
+            fail Fault { code: .ParentCycle, message: "'${o.name}' cannot be attached to '$up', which is itself or is attached to it", param: "parent", given: up }
+        }
+    }
+    if !given { fail Fault { code: .MissingParam, message: "transform needs something to change", allowed: "at least one of location_m, rotation_deg, scale, parent" } }
+    w.set(slot, .Some(move o))
+}
+
+/// Every object using a mesh.
+pub fn World.sharing(w: World, mesh: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in 0..w.scene.used.len() { if w.scene.used[k] && w.scene.obj(k.to_u32()).mesh == mesh { out.push(k.to_u32()) } }
+    out
+}
+
+priv fn do_extrude(mut w: World, a: Args) fails { Fault } {
+    let slot = a.slot("target")?
+    let old = w.scene.obj(slot).mesh
+    let scale = w.scene.obj(slot).scale
+    let d = w.store.load(old)
+    let chosen = select_faces(d, a.text("faces")?)?
+    let tag: Option<str> = if a.get("tag").is_some() { .Some(a.text("tag")?) } else { .None }
+    let dist = a.num("distance_m")?
+    try { let _ = extrude(mut d, chosen, dist, tag)? } catch {
+        ExtrudeError.NoDirection => fail Fault { code: .NoDirection, message: "the chosen faces point in directions that cancel out", param: "faces", hint: "extrude fewer faces at a time, for example normal:+x" }
+        ExtrudeError.Inward { faces } => fail Fault { code: .Unsupported, message: "$faces of the chosen faces point against the push, so they would cut into the solid; that needs booleans", param: "faces", hint: "choose faces that point roughly the same way" }
+        ExtrudeError.TooManyTags => fail Fault { code: .LimitReached, message: "the mesh already has $MAX_TAGS different tags", param: "tag" }
+    }
+    check_faces(d.faces())?
+    let new = w.store.put(d, .Some(old))
+    let users = w.sharing(old)
+    if a.text("apply_to")? == "this_object" {
+        if users.len() > 1 { w.warn("the mesh was shared with ${users.len() - 1} other objects; they keep the old shape") }
+        users = [slot]
+    }
+    for u in users {
+        let o = w.scene.obj(u).to_owned()
+        o.mesh = new
+        w.set(u, .Some(move o))
+    }
+    if scale != v3(1.0, 1.0, 1.0) { w.warn("the object is scaled, so the push is not $dist m in the scene") }
+}
+
+priv fn do_radial_array(mut w: World, a: Args) fails { Fault } {
+    let slot = a.slot("target")?
+    let first = w.scene.obj(slot).to_owned()
+    let count = a.int("count")?
+    let which = a.text("axis")?
+    let axis: u64 = if which == "x" { 0 } else if which == "y" { 1 } else { 2 }
+    let center = a.vec("center_m")?
+    let angle = a.num("angle_deg")?
+    let gaps = if angle.abs() == 360.0 { count } else { count - 1 }
+    let arm = first.loc.sub(center)
+    let off = arm.dot(arm) - arm.axis(axis) * arm.axis(axis)
+    if !(off > 1e-18) { w.warn("'${first.name}' sits on the axis, so the copies only turn in place") }
+    if !w.scene.children[slot.to_u64()].is_empty() { w.warn("children of '${first.name}' were not copied") }
+    let n: u64 = 0
+    for i in 1..count {
+        let turn = Quat.about(axis, angle * i.to_f64() / gaps.to_f64())
+        let o = first.clone()
+        while true {
+            n += 1
+            let digits: str = "$n"
+            while digits.len() < 3 { digits = "0$digits" }
+            o.name = "${first.name}.$digits"
+            if w.scene.by_name(o.name).is_none() { break }
+        }
+        if o.name.len() > MAX_NAME {
+            fail Fault { code: .BadName, message: "copies of '${first.name}' would have names over $MAX_NAME bytes", param: "target", hint: "use an original with a shorter name" }
+        }
+        let m = M34.from_parts(v3(0.0, 0.0, 0.0), turn, v3(1.0, 1.0, 1.0))
+        o.loc = center.add(m.vector(arm))
+        o.rot = turn.mul(first.rot)
+        let _ = w.create(move o)?
+    }
+}
+
+priv fn do_delete(mut w: World, a: Args) fails { Fault } {
+    let slot = a.slot("target")?
+    let kids = w.scene.children[slot.to_u64()].len()
+    if kids > 0 && a.text("children")? == "refuse" {
+        fail Fault { code: .HasChildren, message: "'${w.scene.obj(slot).name}' has $kids objects attached to it", param: "target", hint: "detach them with transform and parent null, or pass children: \"delete\"" }
+    }
+    // Parents come before children in this list, so deleting from the end never leaves an orphan.
+    let doomed: Vec<u32> = [slot]
+    let i: u64 = 0
+    while i < doomed.len() {
+        let x = doomed[i].to_u64()
+        for c in w.scene.children[x] { doomed.push(c) }
+        i += 1
+    }
+    while doomed.try_pop() is .Some(x) { w.set(x, .None) }
+}
+
+/// Runs one operation inside the current run.
+pub fn World.apply(mut w: World, def: OpDef, a: Args) fails { Fault } {
+    match def.kind {
+        .AddBox => w.add(a, make_box(a.vec("size_m")?))?
+        .AddCylinder => w.add(a, make_cylinder(a.num("radius_m")?, a.num("height_m")?, a.int("sides")?))?
+        .AddUvSphere => {
+            let segments = a.int("segments")?
+            let rings = a.int("rings")?
+            check_faces(segments * rings)?
+            w.add(a, make_uv_sphere(a.num("radius_m")?, segments, rings))?
+        }
+        .Transform => do_transform(mut w, a)?
+        .Extrude => do_extrude(mut w, a)?
+        .RadialArray => do_radial_array(mut w, a)?
+        .Delete => do_delete(mut w, a)?
+        .ExportGlb => {
+            if w.replaying { return }
+            let made = write_glb(w)?
+            w.file = .Some(PendingFile { name: a.text("file")?, overwrite: a.flag("overwrite")?, tris: made.tris, bytes: made.bytes })
+        }
+    }
+    if w.store.bytes > MAX_STORE { fail fault(.LimitReached, "the scene and its history would need more than ${MAX_STORE / 1048576} MiB") }
+}
+
+/// The measurements of a mesh, worked out once and then remembered with it.
+pub fn World.report(mut w: World, mesh: u32) -> Report {
+    if w.store.meshes[mesh.to_u64()].report is .Some(r) { return r }
+    let r = check_mesh(w.store.load(mesh))
+    w.store.meshes[mesh.to_u64()].report = .Some(r)
+    r
+}

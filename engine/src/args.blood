@@ -1,0 +1,294 @@
+/// Turns the JSON of one operation into checked, typed values, using only the registry.
+namespace bb
+
+pub enum Arg {
+    Num { value: f64 }
+    Int { value: u64 }
+    Vec { value: V3 }
+    Text { value: str }
+    Object { slot: u32 }
+    Null
+    Flag { value: bool }
+}
+
+pub struct Args { priv names: Vec<str>, priv values: Vec<Arg> }
+
+/// Parameters the caller gave or that have a default.
+pub fn Args.get(a: Args, name: str) -> Option<Arg> {
+    for i in 0..a.names.len() { if a.names[i] == name { return .Some(a.values[i].clone()) } }
+    .None
+}
+
+priv fn wrong_kind(name: str) -> Fault { fault(.Internal, "the registry and the code disagree about '$name'") }
+
+pub fn Args.num(a: Args, name: str) -> f64 fails { Fault } { if a.get(name) is .Some(.Num(v)) { v } else { fail wrong_kind(name) } }
+
+pub fn Args.int(a: Args, name: str) -> u64 fails { Fault } { if a.get(name) is .Some(.Int(v)) { v } else { fail wrong_kind(name) } }
+
+pub fn Args.vec(a: Args, name: str) -> V3 fails { Fault } { if a.get(name) is .Some(.Vec(v)) { v } else { fail wrong_kind(name) } }
+
+pub fn Args.flag(a: Args, name: str) -> bool fails { Fault } { if a.get(name) is .Some(.Flag(v)) { v } else { fail wrong_kind(name) } }
+
+pub fn Args.slot(a: Args, name: str) -> u32 fails { Fault } { if a.get(name) is .Some(.Object(v)) { v } else { fail wrong_kind(name) } }
+
+pub fn Args.text(a: Args, name: str) -> str fails { Fault } {
+    match a.get(name) {
+        .Some(.Text(v)) => v.clone()
+        _ => fail wrong_kind(name)
+    }
+}
+
+/// A short description of a JSON value for an error.
+pub fn show_json(v: std.json.Value) -> str {
+    match v {
+        .List { items } => if items.len() > 8 { "a list of ${items.len()}" } else { clip(v.encode()) }
+        .Object { keys, .. } => "an object with ${keys.len()} fields"
+        _ => clip(v.encode())
+    }
+}
+
+priv fn wrong_type(param: str, given: std.json.Value, allowed: str) -> Fault {
+    Fault { code: .WrongType, message: "'$param' has the wrong type", param: param.clone(), given: show_json(given), allowed: allowed.clone() }
+}
+
+priv fn out_of_range(param: str, given: str, allowed: str) -> Fault {
+    Fault { code: .OutOfRange, message: "'$param' is out of range", param: param.clone(), given: given.clone(), allowed: allowed.clone() }
+}
+
+/// A finite number, or an error that names the parameter.
+priv fn number(v: std.json.Value, param: str, allowed: str) -> f64 fails { Fault } {
+    if !v.is_number() { fail wrong_type(param, v, allowed) }
+    let .Some(x) = v.as_f64() else { fail out_of_range(param, show_json(v), allowed) }
+    if !x.is_finite() { fail out_of_range(param, show_json(v), allowed) }
+    x
+}
+
+priv fn in_range(v: std.json.Value, param: str, min: f64, max: f64) -> f64 fails { Fault } {
+    let allowed: str = "a number from $min to $max"
+    let x = number(v, param, allowed)?
+    if x < min || x > max { fail out_of_range(param, show_json(v), allowed) }
+    x
+}
+
+priv fn string(v: std.json.Value, param: str, allowed: str) -> str fails { Fault } {
+    let .Some(s) = v.as_str() else { fail wrong_type(param, v, allowed) }
+    s
+}
+
+pub fn check_name(s: str, param: str) fails { Fault } {
+    let allowed: str = "1 to $MAX_NAME bytes of text, no control characters, not starting with #, no space at either end"
+    let ok = !s.is_empty() && s.len() <= MAX_NAME && !s.starts_with("#") && s.trim().len() == s.len()
+    for b in std.bytes.of_str(s) { if b < 32 || b == 127 { ok = false } }
+    if !ok { fail Fault { code: .BadName, message: "'$param' is not a valid name", param: param.clone(), given: clip(s), allowed } }
+}
+
+/// Finds an object by name or handle.
+pub fn find_object(scene: Scene, s: str, param: str) -> u32 fails { Fault } {
+    if s.starts_with("#") {
+        let .Some(h) = parse_handle(s) else {
+            fail Fault { code: .BadName, message: "'$param' is not a handle", param: param.clone(), given: clip(s), allowed: "a name, or a handle such as #3.1" }
+        }
+        let .Some(i) = scene.resolve(h) else {
+            let now = match scene.at(h.index) {
+                .Some(o) => "index ${h.index} now belongs to '${o.name}', a different object"
+                .None => "that object is not in the scene at this revision"
+            }
+            fail Fault { code: .StaleHandle, message: "'$param' refers to an object that is gone", param: param.clone(), given: clip(s), hint: now }
+        }
+        return i
+    }
+    let .Some(i) = scene.by_name(s) else {
+        let names: Vec<str> = []
+        for k in 0..scene.used.len() {
+            if names.len() >= 2000 { break }
+            if scene.used[k] { names.push(scene.obj(k.to_u32()).name.clone()) }
+        }
+        let hint = did_you_mean(s, names)
+        if hint.is_empty() && !names.is_empty() { hint = "use query to list the objects" }
+        if names.is_empty() { hint = "the scene is empty" }
+        fail Fault { code: .NotFound, message: "'$param': no object has this name", param: param.clone(), given: clip(s), hint }
+    }
+    i
+}
+
+priv fn triple(v: std.json.Value, param: str, allowed: str) -> Vec<std.json.Value> fails { Fault } {
+    match v {
+        .List { items } => {
+            if items.len() != 3 { fail wrong_type(param, v, allowed) }
+            [items[0].clone(), items[1].clone(), items[2].clone()]
+        }
+        _ => fail wrong_type(param, v, allowed)
+    }
+}
+
+priv fn scale_part(v: std.json.Value, param: str, min: f64, max: f64) -> f64 fails { Fault } {
+    let allowed: str = "a number from $min to $max, or the same below zero"
+    let x = number(v, param, allowed)?
+    if x.abs() < min || x.abs() > max { fail out_of_range(param, show_json(v), allowed) }
+    x
+}
+
+priv fn read_arg(p: ParamDef, v: std.json.Value, scene: Scene) -> Arg fails { Fault } {
+    let n: str = p.name.clone()
+    match p.ty {
+        .Num { min, max } => .Num(in_range(v, n, min, max)?)
+        .Outward { min, max } => {
+            let allowed: str = "a number from $min to $max"
+            if number(v, n, allowed)? < 0.0 {
+                fail Fault { code: .Unsupported, message: "pushing faces inward is not supported yet", param: n, given: show_json(v), allowed }
+            }
+            .Num(in_range(v, n, min, max)?)
+        }
+        .Turn { max } => {
+            let x = in_range(v, n, -max, max)?
+            if x.abs() < 0.0001 { fail out_of_range(n, show_json(v), "an angle of at least 0.0001 either way") }
+            .Num(x)
+        }
+        .Int { min, max } => {
+            let allowed: str = "a whole number from $min to $max"
+            let x = number(v, n, allowed)?
+            if x != x.floor() { fail wrong_type(n, v, allowed) }
+            if x < min.to_f64() || x > max.to_f64() { fail out_of_range(n, show_json(v), allowed) }
+            .Int(x.to_u64())
+        }
+        .Vec3 { min, max } => {
+            let xs = triple(v, n, "a list of 3 numbers")?
+            let x = in_range(xs[0], "$n[0]", min, max)?
+            let y = in_range(xs[1], "$n[1]", min, max)?
+            let z = in_range(xs[2], "$n[2]", min, max)?
+            .Vec(v3(x, y, z))
+        }
+        .Scale { min, max } => {
+            let xs = triple(v, n, "a list of 3 numbers")?
+            let x = scale_part(xs[0], "$n[0]", min, max)?
+            let y = scale_part(xs[1], "$n[1]", min, max)?
+            let z = scale_part(xs[2], "$n[2]", min, max)?
+            .Vec(v3(x, y, z))
+        }
+        .Name => {
+            let s = string(v, n, "a name as text")?
+            check_name(s, n)?
+            if scene.by_name(s) is .Some(_) {
+                fail Fault { code: .NameTaken, message: "an object named '$s' already exists", param: n, given: s.clone(), hint: "choose another name, or delete that object first" }
+            }
+            .Text(s)
+        }
+        .Target => .Object(find_object(scene, string(v, n, "an object's name or handle, as text")?, n)?)
+        .Parent => {
+            if v.is_null() { return .Null }
+            .Object(find_object(scene, string(v, n, "an object's name or handle as text, or null")?, n)?)
+        }
+        .Faces => .Text(string(v, n, "a face selector as text")?)
+        .Tag => {
+            let s = string(v, n, "a tag as text")?
+            let ok = !s.is_empty() && s.len() <= 32
+            let i: u64 = 0
+            for b in std.bytes.of_str(s) {
+                let lower = b >= 'a' && b <= 'z'
+                if !(lower || (i > 0 && ((b >= '0' && b <= '9') || b == '_'))) { ok = false }
+                i += 1
+            }
+            if !ok || s == "all" {
+                fail Fault { code: .BadName, message: "'$n' is not a valid tag", param: n, given: clip(s), allowed: "1 to 32 of a-z, 0-9 and _, starting with a letter, and not the word all" }
+            }
+            .Text(s)
+        }
+        .Choice { options } => {
+            let allowed = std.text.join(options, ", ")
+            let s = string(v, n, allowed)?
+            if !options.contains(s) {
+                fail Fault { code: .BadChoice, message: "'$n' has no such choice", param: n, given: clip(s), allowed, hint: did_you_mean(s, options) }
+            }
+            .Text(s)
+        }
+        .Flag => {
+            let .Some(b) = v.as_bool() else { fail wrong_type(n, v, "true or false") }
+            .Flag(b)
+        }
+        .File => {
+            let s = string(v, n, "a file name as text")?
+            if !valid_file(s) {
+                fail Fault { code: .BadName, message: "'$n' is not a plain .glb file name", param: n, given: clip(s), allowed: "up to 100 letters, digits, spaces, dots, _ and -, starting with a letter, digit or _, ending in .glb, with no folders" }
+            }
+            .Text(s)
+        }
+        .Text { max } => {
+            let allowed: str = "text of at most $max bytes"
+            let s = string(v, n, allowed)?
+            if s.len() > max { fail out_of_range(n, "${s.len()} bytes", allowed) }
+            .Text(s)
+        }
+        // Read one by one when the run starts; here it only has to be a list.
+        .Ops => {
+            if !v.is_array() { fail wrong_type(n, v, "a list of operations") }
+            .Null
+        }
+        .OpNames => {
+            let known = op_names(registry())
+            let len = if v.is_array() { v.len() } else { 0u64 }
+            if len == 0 || len > known.len() { fail wrong_type(n, v, "a list of 1 to ${known.len()} operation names") }
+            let out: Vec<str> = []
+            for i in 0..len {
+                let .Some(x) = v.at_view(i) else { break }
+                let s = string(x, "$n[$i]", std.text.join(known, ", "))?
+                if !known.contains(s) {
+                    fail Fault { code: .UnknownOp, message: "there is no operation '${clip(s)}'", param: "$n[$i]", given: clip(s), allowed: std.text.join(known, ", "), hint: did_you_mean(s, known) }
+                }
+                out.push(s)
+            }
+            .Text(std.text.join(out, " "))
+        }
+    }
+}
+
+/// Names Windows treats as devices, whatever the extension.
+const DEVICES: [str; 6] = ["con", "prn", "aux", "nul", "conin", "conout"]
+
+pub fn valid_file(s: str) -> bool {
+    if s.len() < 5 || s.len() > 104 || !s.ends_with(".glb") { return false }
+    let i: u64 = 0
+    for b in std.bytes.of_str(s) {
+        let word = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        if !(word || (i > 0 && (b == ' ' || b == '.' || b == '-'))) { return false }
+        i += 1
+    }
+    let first = std.text.ascii_lower_str(s).split(".")[0].trim()
+    for d in DEVICES { if first == d { return false } }
+    !(first.len() == 4 && (first.starts_with("com") || first.starts_with("lpt")))
+}
+
+/// Checks the fields of an object against parameter definitions. `what` is the operation or tool it is
+/// for; `op` allows the extra field `op`; `example` is shown in errors.
+pub fn parse_args(what: str, params: Vec<ParamDef>, op: bool, example: str, v: std.json.Value, scene: Scene) -> Args fails { Fault } {
+    let out = Args { names: [], values: [] }
+    let known: Vec<str> = params.map({ p => p.name.clone() })
+    match v {
+        .Object { keys, .. } => {
+            let seen: Set<str> = Set.new()
+            for i in 0..keys.len() {
+                let k = keys[i].clone()
+                if !(op && k == "op") && !known.contains(k) {
+                    fail Fault { code: .UnknownParam, message: "'$what' has no parameter '${clip(k)}'", param: clip(k), allowed: if known.is_empty() { "no parameters" } else { std.text.join(known, ", ") }, hint: did_you_mean(k, known) }
+                }
+                if seen.contains(k) { fail Fault { code: .BadRequest, message: "'$k' is given twice", param: k } }
+                seen.insert(k)
+            }
+        }
+        _ => fail Fault { code: .WrongType, message: "'$what' takes an object", given: show_json(v), hint: "for example $example" }
+    }
+    for p in params {
+        let arg = if v.get_view(p.name) is .Some(x) {
+            read_arg(p, x, scene)?
+        } else if p.required {
+            fail Fault { code: .MissingParam, message: "'$what' needs '${p.name}'", param: p.name.clone(), hint: "for example $example" }
+        } else if !p.default.is_empty() {
+            let d = try { std.json.Value.parse(p.default)? } catch { std.json.Bad { .. } => fail wrong_kind(p.name) }
+            read_arg(p, d, scene)?
+        } else {
+            continue
+        }
+        out.names.push(p.name.clone())
+        out.values.push(move arg)
+    }
+    out
+}

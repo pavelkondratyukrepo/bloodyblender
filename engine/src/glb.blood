@@ -1,0 +1,199 @@
+/// Writes the scene as binary glTF 2.0, from the Khronos specification. glTF has Y up, so a point
+/// (x, y, z) here is (x, z, -y) there; node scales swap the same way. Objects that share a mesh share
+/// it in the file. Normals are left out: the specification then asks readers for flat shading.
+namespace bb
+
+pub struct Glb { pub bytes: Vec<u8>, pub tris: u64 }
+
+priv struct MeshPart { positions: u64, verts: u64, indices: u64, count: u64, lo: [f32; 3], hi: [f32; 3] }
+
+priv fn distinct(pos: Vec<f64>) -> u64 {
+    let at = weld(pos)
+    let n: u64 = 0
+    for v in 0..at.len() { if at[v].to_u64() == v { n += 1 } }
+    n
+}
+
+/// Adds one mesh to the binary part. Fails if rounding to 32 bits would merge separate vertices.
+priv fn put_mesh(mut bin: std.bytes.Bytes, d: MeshData, user: str) -> MeshPart fails { Fault } {
+    let at = bin.len()
+    let lo: [f32; 3] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY]
+    let hi: [f32; 3] = [std.f32.NEG_INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
+    let rounded: Vec<f64> = Vec.with_capacity(d.pos.len())
+    bin.reserve(d.pos.len() * 4 + d.corner.len() * 8)
+    for v in 0..d.verts() {
+        let p = d.point(v.to_u32())
+        let q: [f32; 3] = [p.x.to_f32() + 0.0f32, p.z.to_f32() + 0.0f32, (0.0 - p.y).to_f32() + 0.0f32]
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k])
+            hi[k] = hi[k].max(q[k])
+            bin.push_u32_le(q[k].to_bits())
+            rounded.push(q[k].to_f64())
+        }
+    }
+    let before = distinct(d.pos)
+    let after = distinct(rounded)
+    if after != before {
+        fail Fault { code: .PrecisionLoss, message: "${before - after} vertices of '$user' would merge when rounded to the 32-bit numbers .glb uses", hint: "the mesh has details too small for its size; make it smaller, or the details larger" }
+    }
+    let from = bin.len()
+    let tri: Vec<u32> = []
+    let count: u64 = 0
+    for f in 0..d.faces() {
+        tri.clear()
+        if !d.triangulate(f, mut tri) { fail fault(.Unsupported, "a face of '$user' has more than 4 sides and is not convex") }
+        for c in tri { bin.push_u32_le(d.corner[c.to_u64()]) }
+        count += tri.len()
+    }
+    MeshPart { positions: at, verts: d.verts(), indices: from, count, lo, hi }
+}
+
+priv fn put_view(mut w: std.json.Writer, at: u64, len: u64, target: u64) {
+    w.begin_object()
+    w.field_u64("buffer", 0)
+    w.field_u64("byteOffset", at)
+    w.field_u64("byteLength", len)
+    w.field_u64("target", target)
+    w.end_object()
+}
+
+priv fn put_floats(mut w: std.json.Writer, key: str, xs: [f64]) {
+    w.key(key)
+    w.begin_array()
+    for x in xs { w.f64(x + 0.0) }
+    w.end_array()
+}
+
+priv fn put_node(mut w: std.json.Writer, o: Object, mesh: u64, kids: Vec<u64>) {
+    w.begin_object()
+    w.field_str("name", o.name)
+    w.field_u64("mesh", mesh)
+    if o.loc != v3(0.0, 0.0, 0.0) { put_floats(mut w, "translation", [o.loc.x, o.loc.z, 0.0 - o.loc.y]) }
+    if !o.rot.is_still() { put_floats(mut w, "rotation", [o.rot.x, o.rot.z, 0.0 - o.rot.y, o.rot.w]) }
+    if o.scale != v3(1.0, 1.0, 1.0) { put_floats(mut w, "scale", [o.scale.x, o.scale.z, o.scale.y]) }
+    if !kids.is_empty() {
+        w.key("children")
+        w.begin_array()
+        for k in kids { w.u64(k) }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+pub fn write_glb(world: World) -> Glb fails { Fault } {
+    let s = world.scene
+    if s.count == 0 { fail Fault { code: .NothingSelected, message: "the scene is empty, so there is nothing to export" } }
+    let bin = std.bytes.Bytes.new()
+    let parts: Vec<MeshPart> = []
+    let part_of: Map<u32, u64> = Map.new()
+    let node_of: Vec<u64> = Vec.filled(s.used.len(), 0)
+    let nodes: u64 = 0
+    let tris: u64 = 0
+    for k in 0..s.used.len() {
+        if !s.used[k] { continue }
+        node_of[k] = nodes
+        nodes += 1
+        let o = s.obj(k.to_u32())
+        if !part_of.contains(o.mesh) {
+            let part = put_mesh(mut bin, world.store.load(o.mesh), o.name)?
+            part_of.insert(o.mesh, parts.len())
+            parts.push(move part)
+            if bin.len() > 4_000_000_000 { fail fault(.LimitReached, "the .glb file would be larger than the format allows") }
+        }
+        tris += parts[part_of.lookup(o.mesh) ?? 0].count / 3
+    }
+
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("asset")
+    w.begin_object()
+    w.field_str("version", "2.0")
+    w.field_str("generator", "BloodyBlender 0.0.1")
+    w.end_object()
+    w.field_u64("scene", 0)
+    w.key("scenes")
+    w.begin_array()
+    w.begin_object()
+    w.key("nodes")
+    w.begin_array()
+    for k in 0..s.used.len() { if s.used[k] && s.obj(k.to_u32()).parent.is_none() { w.u64(node_of[k]) } }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.key("nodes")
+    w.begin_array()
+    for k in 0..s.used.len() {
+        if !s.used[k] { continue }
+        let kids: Vec<u64> = s.children[k].map({ c => node_of[c.to_u64()] })
+        kids.sort()
+        let o = s.obj(k.to_u32())
+        put_node(mut w, o, part_of.lookup(o.mesh) ?? 0, kids)
+    }
+    w.end_array()
+    w.key("meshes")
+    w.begin_array()
+    for i in 0..parts.len() {
+        w.begin_object()
+        w.key("primitives")
+        w.begin_array()
+        w.begin_object()
+        w.key("attributes")
+        w.begin_object()
+        w.field_u64("POSITION", i * 2)
+        w.end_object()
+        w.field_u64("indices", i * 2 + 1)
+        w.end_object()
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.key("accessors")
+    w.begin_array()
+    for i in 0..parts.len() {
+        let p = parts[i]
+        w.begin_object()
+        w.field_u64("bufferView", i * 2)
+        w.field_u64("componentType", 5126)
+        w.field_u64("count", p.verts)
+        w.field_str("type", "VEC3")
+        put_floats(mut w, "min", [p.lo[0].to_f64(), p.lo[1].to_f64(), p.lo[2].to_f64()])
+        put_floats(mut w, "max", [p.hi[0].to_f64(), p.hi[1].to_f64(), p.hi[2].to_f64()])
+        w.end_object()
+        w.begin_object()
+        w.field_u64("bufferView", i * 2 + 1)
+        w.field_u64("componentType", 5125)
+        w.field_u64("count", p.count)
+        w.field_str("type", "SCALAR")
+        w.end_object()
+    }
+    w.end_array()
+    w.key("bufferViews")
+    w.begin_array()
+    for p in parts {
+        put_view(mut w, p.positions, p.verts * 12, 34962)
+        put_view(mut w, p.indices, p.count * 4, 34963)
+    }
+    w.end_array()
+    w.key("buffers")
+    w.begin_array()
+    w.begin_object()
+    w.field_u64("byteLength", bin.len())
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    let json = w.finish_bytes()
+    while json.len() % 4 != 0 { json.push_byte(' ') }
+
+    let total = 28 + json.len() + bin.len()
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_bytes(json)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(bin)
+    Glb { bytes: std.bytes.Bytes.into_vec(move out), tris }
+}

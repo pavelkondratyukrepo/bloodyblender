@@ -1,0 +1,40 @@
+/// `bloody serve PROJECT_DIR [OUTPUT_DIR]` speaks MCP on stdin and stdout.
+namespace bb
+
+const USAGE: str = "usage: bloody serve PROJECT_DIR [OUTPUT_DIR]\n\nServes one project over MCP on stdin and stdout. PROJECT_DIR holds the journal and is created if\nneeded. Exported files go to OUTPUT_DIR, or to PROJECT_DIR/exports."
+
+/// Reads `--crash=KIND:N`, which the tests use to stop the engine at a chosen moment.
+priv fn crash_of(s: str) -> Option<Crash> {
+    if !s.starts_with("--crash=") { return .None }
+    let rest: str = s[8..].clone()
+    let parts = rest.split(":")
+    if parts.len() != 2 { return .None }
+    let known: [str; 4] = ["op", "before_journal", "torn_journal", "after_journal"]
+    let ok = false
+    for k in known { if parts[0] == k { ok = true } }
+    let n = (std.json.Value.parse(parts[1]) ?? std.json.Value.Null).as_u64() ?? 0
+    if !ok || n == 0 { return .None }
+    .Some(Crash { kind: parts[0].clone(), after: n })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        let crash: str = ""
+        if !args.is_empty() && args[args.len() - 1].starts_with("--crash=") {
+            crash = args[args.len() - 1].clone()
+            if crash_of(crash).is_none() {
+                std.sys.Stdio.eprintln("bloody: bad --crash value")
+                return 2u8
+            }
+            let _ = args.try_pop()
+        }
+        if args.len() < 2 || args.len() > 3 || args[1].is_empty() || (args[0] != "serve" && args[0] != "engine") {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2u8
+        }
+        let out = if args.len() == 3 { args[2].clone() } else { std.path.join(args[1], "exports") }
+        if args[0] == "engine" { engine_main(args[1], out, crash_of(crash) ?? Crash {}) }
+        else { supervise(args[1], out, crash) }
+    }
+}

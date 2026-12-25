@@ -1,0 +1,87 @@
+/// Face selectors: text such as `side & !normal:+x`, so an agent never has to know a face number.
+///
+/// The idea of addressing faces by tag and direction comes from Sculta v0.5.0,
+/// crates/sculta-core/src/selector.rs. This version is written from scratch.
+namespace bb
+
+priv fn bad(sel: str, why: str, d: MeshData) -> Fault {
+    Fault {
+        code: .BadSelector
+        message: why.clone()
+        param: "faces"
+        given: clip(sel)
+        allowed: "all, normal:+z, max:z, min:z, or a tag of this mesh: ${std.text.join(d.tag_names, ", ")}; combined with ! & |"
+        hint: did_you_mean(sel, d.tag_names)
+    }
+}
+
+/// Reads `x`, `y` or `z`.
+priv fn axis_of(s: str) -> Option<u64> { if s == "x" { .Some(0) } else if s == "y" { .Some(1) } else if s == "z" { .Some(2) } else { .None } }
+
+priv fn select_one(d: MeshData, sel: str) -> Vec<bool> fails { Fault } {
+    let n = d.faces()
+    if sel == "all" { return Vec.filled(n, true) }
+    if sel.starts_with("normal:") && sel.len() == 9 {
+        let sign: str = sel[7..8].clone()
+        let which: str = sel[8..].clone()
+        let .Some(axis) = axis_of(which) else { fail bad(sel, "unknown direction in the face selector", d) }
+        if sign != "+" && sign != "-" { fail bad(sel, "a direction needs + or - in the face selector", d) }
+        let k: f64 = if sign == "+" { 1.0 } else { -1.0 }
+        let limit = std.f64.cos(std.f64.PI / 180.0)
+        return Vec.from_fn(n) { f =>
+            let v = d.newell(f)
+            v.axis(axis) * k >= limit * v.length() && v.length() > 0.0
+        }
+    }
+    if (sel.starts_with("max:") || sel.starts_with("min:")) && sel.len() == 5 {
+        let which: str = sel[4..].clone()
+        let .Some(axis) = axis_of(which) else { fail bad(sel, "unknown axis in the face selector", d) }
+        let k: f64 = if sel.starts_with("max:") { 1.0 } else { -1.0 }
+        let far = 0.0 - std.f64.INFINITY
+        let near = std.f64.INFINITY
+        for c in d.corner {
+            let x = d.point(c).axis(axis) * k
+            far = far.max(x)
+            near = near.min(x)
+        }
+        let limit = far - 1e-9 * (far - near)
+        return Vec.from_fn(n) { f =>
+            let ok = true
+            for c in d.first(f)..d.last(f) { if d.point(d.corner[c]).axis(axis) * k < limit { ok = false } }
+            ok
+        }
+    }
+    for i in 0..d.tag_names.len() {
+        if d.tag_names[i] == sel {
+            let bit = 1u32 << i.to_u32()
+            return Vec.from_fn(n) { f => (d.tags[f] & bit) != 0 }
+        }
+    }
+    fail bad(sel, "'${clip(sel)}' is neither a tag of this mesh nor a known selector", d)
+}
+
+/// The faces a selector picks, one flag per face. Picking none is an error.
+pub fn select_faces(d: MeshData, sel: str) -> Vec<bool> fails { Fault } {
+    if sel.len() > 200 { fail bad(sel, "the face selector is longer than 200 bytes", d) }
+    let any: Vec<bool> = Vec.filled(d.faces(), false)
+    for part in sel.split("|") {
+        let all: Vec<bool> = Vec.filled(d.faces(), true)
+        for term in part.split("&") {
+            let t = term.trim()
+            let flip = false
+            while t.starts_with("!") {
+                flip = !flip
+                let rest: str = t[1..].clone()
+                t = rest.trim()
+            }
+            if t.is_empty() { fail bad(sel, "part of the face selector is empty", d) }
+            let hit = select_one(d, t)?
+            for f in 0..all.len() { if hit[f] == flip { all[f] = false } }
+        }
+        for f in 0..any.len() { if all[f] { any[f] = true } }
+    }
+    if !any.contains(true) {
+        fail Fault { code: .NothingSelected, message: "no face matches", param: "faces", given: clip(sel), hint: "tags on this mesh: ${std.text.join(d.tag_names, ", ")}" }
+    }
+    any
+}

@@ -1,0 +1,406 @@
+/// The engine process: owns the scene and the journal, and answers one line for each line it gets.
+/// It is started by the supervisor, which puts a request number in front of every line.
+namespace bb
+
+pub const MAX_LINE: u64 = 16_777_216
+
+/// Splits a stream into lines. A line over the limit is reported once and skipped, so one bad request
+/// does not end the session.
+pub struct Lines { priv buf: std.bytes.Bytes, priv from: u64, priv seen: u64, priv skipping: bool, priv max: u64 }
+
+pub enum Line { Text { bytes: Vec<u8> }, TooLong, NeedMore }
+
+pub fn Lines.new(max: u64) -> Lines { Lines { buf: std.bytes.Bytes.new(), from: 0, seen: 0, skipping: false, max } }
+
+pub fn Lines.feed(mut l: Lines, bytes: [u8]) {
+    if l.from > 0 {
+        let rest = l.buf.view_range(l.from, l.buf.len()).to_vec()
+        l.buf.clear()
+        l.buf.push_bytes(rest)
+        l.seen -= l.from
+        l.from = 0
+    }
+    l.buf.push_bytes(bytes)
+}
+
+pub fn Lines.next(mut l: Lines) -> Line {
+    let end = l.buf.len()
+    let k = l.seen
+    {
+        let b = l.buf.view_of()
+        while k < end && b[k] != '\n' { k += 1 }
+    }
+    if k == end {
+        l.seen = end
+        if end - l.from > l.max {
+            l.buf.clear()
+            l.from = 0
+            l.seen = 0
+            if !l.skipping {
+                l.skipping = true
+                return .TooLong
+            }
+        }
+        return .NeedMore
+    }
+    let start = l.from
+    l.from = k + 1
+    l.seen = k + 1
+    if l.skipping {
+        l.skipping = false
+        return l.next()
+    }
+    if k - start > l.max { return .TooLong }
+    let stop = k
+    if stop > start && l.buf.view_of()[stop - 1] == '\r' { stop -= 1 }
+    .Text(l.buf.view_range(start, stop).to_vec())
+}
+
+pub fn put_result(id: jsonrpc.IdView, body: [u8], mut out: std.bytes.Bytes) {
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    jsonrpc.encode_id_view_into(id, mut out)
+    out.push_str(",\"result\":")
+    for b in body { if b != '\n' && b != '\r' { out.push_byte(b) } }
+    out.push_str("}")
+}
+
+/// A tool reply: the same JSON as text for the model and as structured content for programs.
+pub fn put_reply(id: jsonrpc.IdView, json: str, failed: bool, mut out: std.bytes.Bytes) {
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut body, json)
+    body.push_str("}],\"structuredContent\":")
+    body.push_str(json)
+    body.push_str(if failed { ",\"isError\":true}" } else { ",\"isError\":false}" })
+    put_result(id, body, mut out)
+}
+
+pub fn fault_json(f: Fault) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("error")
+    f.write(mut w)
+    w.end_object()
+    w.finish()
+}
+
+/// Everything the engine process holds besides the files.
+pub struct Session { pub engine: Engine, pub crash: Crash, pub last_req: str }
+
+priv fn need_rev(e: Engine, a: Args) fails { Fault } {
+    if a.get("if_revision") is .Some(.Int(want)) && want != e.revision() {
+        fail Fault { code: .RevisionConflict, message: "the scene is at revision ${e.revision()}, not $want", param: "if_revision", given: "$want", hint: "use history compare to see what changed, then decide again" }
+    }
+}
+
+/// The end of a run or an undo: write the file, then the journal, then keep the result.
+priv fn settle(mut s: Session, mut disk: Disk, move staged: Staged, dry: bool, label: str, ops: str, req: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let path: str = ""
+    if s.engine.world.file is .Some(f) {
+        path = std.path.join(disk.out, f.name)
+        disk.publish(f, dry)?
+    }
+    let w = std.json.Writer.new()
+    write_staged(mut w, mut s.engine, staged, if dry { "dry_run" } else { "committed" }, path)
+    let body = w.finish()
+    if dry {
+        s.engine.abort()
+        return body
+    }
+    if !staged.changes.is_empty() {
+        let r = std.json.Writer.new()
+        r.begin_object()
+        r.field_str("req", req)
+        r.field_u64("rev", s.engine.revision() + 1)
+        r.field_str("hash", s.engine.world.scene.hash.hex())
+        r.field_str("label", label)
+        if staged.undo_to is .Some(to) { r.field_u64("undo_to", to) }
+        else { try { r.field_raw("ops", ops)? } catch { std.json.Bad { .. } => fail fault(.Internal, "the operations could not be written to the journal") } }
+        r.end_object()
+        let line = r.finish()
+        disk.append(line, mut s.crash)?
+        s.last_req = req.clone()
+    }
+    s.engine.commit(move staged, label)
+    body
+}
+
+/// Settles, and takes everything back if that fails.
+priv fn settle_or_abort(mut s: Session, mut disk: Disk, move staged: Staged, dry: bool, label: str, ops: str, req: str) -> str needs { std.sys.Fs } fails { Fault } {
+    try { settle(mut s, mut disk, move staged, dry, label, ops, req)? } catch {
+        f => {
+            s.engine.abort()
+            fail f
+        }
+    }
+}
+
+priv fn do_run(mut s: Session, mut disk: Disk, a: Args, args: std.json.Value, req: str) -> str needs { std.sys.Fs } fails { Fault } {
+    need_rev(s.engine, a)?
+    let .Some(ops) = args.get_view("ops") else { fail fault(.Internal, "ops went missing") }
+    let n = s.engine.start(ops)?
+    for i in 0..n {
+        disk.note(req, i, op_label(ops, i)) catch {
+            f => {
+                s.engine.abort()
+                fail f
+            }
+        }
+        if s.crash.due("op") { assert false }
+        s.engine.step(ops, i)?
+    }
+    let staged = s.engine.finish(n)?
+    let raw = ops.encode()
+    settle_or_abort(mut s, mut disk, move staged, a.flag("dry_run")?, a.text("label")?, raw, req)?
+}
+
+priv fn op_label(ops: std.json.Value, i: u64) -> str {
+    let .Some(v) = ops.at_view(i) else { return "?" }
+    let .Some(n) = v.get_view("op") else { return "?" }
+    n.as_str() ?? "?"
+}
+
+priv fn do_history(mut s: Session, mut disk: Disk, a: Args, req: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let action = a.text("action")?
+    let w = std.json.Writer.new()
+    if action == "list" {
+        write_history(mut w, s.engine, a.int("limit")?)
+        return w.finish()
+    }
+    if a.get("revision").is_none() { fail Fault { code: .MissingParam, message: "$action needs 'revision'", param: "revision" } }
+    let rev = a.int("revision")?
+    s.engine.need_revision(rev, "revision")?
+    if action == "compare" {
+        let to = if a.get("to_revision").is_some() { a.int("to_revision")? } else { s.engine.revision() }
+        s.engine.need_revision(to, "to_revision")?
+        write_compare(mut w, mut s.engine, rev, to)
+        return w.finish()
+    }
+    need_rev(s.engine, a)?
+    disk.note(req, 0, "undo")?
+    let staged = s.engine.stage_undo(rev)?
+    settle_or_abort(mut s, mut disk, move staged, a.flag("dry_run")?, "", "", req)?
+}
+
+priv fn do_find(e: Engine, query: str) -> str {
+    let hits = search_ops(e.ops, query)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("ops")
+    w.begin_array()
+    for i in hits {
+        w.begin_object()
+        w.field_str("op", e.ops[i].name)
+        w.field_str("summary", e.ops[i].summary)
+        w.field_str("effects", e.ops[i].effects)
+        w.end_object()
+    }
+    w.end_array()
+    if hits.is_empty() { w.field_str("hint", "nothing matches; leave query out to list all ${e.ops.len()} operations") }
+    w.end_object()
+    w.finish()
+}
+
+priv fn call(mut s: Session, mut disk: Disk, t: ToolDef, args: std.json.Value, req: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let a = parse_args(t.name, t.params, false, t.example, args, s.engine.world.scene)?
+    let w = std.json.Writer.new()
+    match t.kind {
+        .FindOps => return do_find(s.engine, a.text("query")?)
+        .DescribeOp => {
+            w.begin_object()
+            w.key("ops")
+            w.begin_array()
+            for name in a.text("ops")?.split(" ") {
+                if find_op(s.engine.ops, name) is .Some(i) { s.engine.ops[i].write_help(mut w) }
+            }
+            w.end_array()
+            w.end_object()
+        }
+        .Run => return do_run(mut s, mut disk, a, args, req)?
+        .Query => {
+            let what = a.text("what")?
+            if what == "object" {
+                if a.get("target").is_none() { fail Fault { code: .MissingParam, message: "query object needs 'target'", param: "target" } }
+                write_object(mut w, mut s.engine, a.slot("target")?)
+            } else if what == "list" {
+                write_list(mut w, mut s.engine, a.text("name_contains")?, a.int("offset")?, a.int("limit")?)
+            } else { write_summary(mut w, mut s.engine) }
+        }
+        .Check => {
+            let only: Option<u32> = if a.get("target").is_some() { .Some(a.slot("target")?) } else { .None }
+            write_check(mut w, mut s.engine, only)
+        }
+        .History => return do_history(mut s, mut disk, a, req)?
+    }
+    w.finish()
+}
+
+priv fn tools_call(mut s: Session, mut disk: Disk, id: jsonrpc.IdView, params: [u8], req: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let v = std.json.Value.parse_bytes(params) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let name: str = if v.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+    let all = tools()
+    let .Some(i) = all.find_index({ t => t.name == name }) else {
+        let known = std.text.join(all.map({ t => t.name.clone() }), ", ")
+        jsonrpc.encode_error_view_into(id, jsonrpc.RpcError.invalid_params("tools/call needs the name of a tool: $known"), mut out)
+        return
+    }
+    let args = if v.get_view("arguments") is .Some(x) { x.to_owned() } else { std.json.Value.parse("{}") ?? std.json.Value.Null }
+    let failed = false
+    let body = try { call(mut s, mut disk, all[i], args, req)? } catch {
+        f => {
+            failed = true
+            fault_json(f)
+        }
+    }
+    // Nothing is in progress any more. If this cannot be written, the worst outcome is a wrong note.
+    disk.note("", 0, "") catch { Fault { .. } => () }
+    put_reply(id, body, failed, mut out)
+}
+
+priv fn initialize_result(params: [u8]) -> str {
+    let want = try { std.json.Cursor.new(params).str_or("protocolVersion", "")? } catch { std.json.Bad { .. } => "" }
+    let ver = if want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" { want } else { "2025-11-25" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("protocolVersion", ver)
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.key("serverInfo")
+    w.begin_object()
+    w.field_str("name", "bloodyblender")
+    w.field_str("version", "0.0.1")
+    w.end_object()
+    w.field_str("instructions", INSTRUCTIONS)
+    w.end_object()
+    w.finish()
+}
+
+/// Handles one line. Leaves `out` empty when nothing must be sent.
+pub fn handle_line(mut s: Session, mut disk: Disk, line: [u8], req: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let r = try { jsonrpc.parse_request_view(line)? } catch {
+        jsonrpc.Error { code, message, .. } => {
+            jsonrpc.encode_error_into(jsonrpc.Id.null(), jsonrpc.RpcError.new(code, message.clone()), mut out)
+            return
+        }
+    }
+    let .Some(id) = r.id else { return }
+    if r.method_eq("initialize") { put_result(id, std.bytes.of_str(initialize_result(r.params_raw)), mut out) }
+    else if r.method_eq("ping") { put_result(id, std.bytes.of_str("{}"), mut out) }
+    else if r.method_eq("tools/list") { put_result(id, std.bytes.of_str(tool_list()), mut out) }
+    else if r.method_eq("tools/call") { tools_call(mut s, mut disk, id, r.params_raw, req, mut out) }
+    else { jsonrpc.encode_error_view_into(id, jsonrpc.RpcError.method_not_found(), mut out) }
+}
+
+/// Runs the whole journal again. Every record must give the scene hash it was saved with.
+priv fn replay(mut s: Session, bytes: std.bytes.Bytes) fails { Fault } {
+    let (records, _) = split_journal(bytes.view_of())?
+    s.engine.world.replaying = true
+    for i in 0..records.len() {
+        let (from, to) = records[i]
+        let bad = Fault { code: .Internal, message: "record $i of the journal cannot be read", hint: "it may come from a newer version" }
+        let v = std.json.Value.parse_bytes(bytes.view_range(from, to)) catch { std.json.Bad { .. } => fail bad }
+        if i == 0 {
+            let format = if v.get_view("bloody_journal") is .Some(x) { x.as_u64() ?? 0 } else { 0u64 }
+            if format != FORMAT { fail Fault { code: .Internal, message: "this project was saved in format $format; this engine reads format $FORMAT" } }
+            continue
+        }
+        let label: str = if v.get_view("label") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let want: str = if v.get_view("hash") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let staged = if v.get_view("undo_to") is .Some(x) { s.engine.stage_undo(x.as_u64() ?? 0)? }
+            else if v.get_view("ops") is .Some(ops) { s.engine.stage(ops)? }
+            else { fail bad }
+        if s.engine.world.scene.hash.hex() != want {
+            fail Fault { code: .Internal, message: "replaying record $i of the journal gave a different scene than when it was saved", hint: "the engine has changed since; open the project with the version that saved it" }
+        }
+        s.engine.commit(move staged, label)
+        s.last_req = if v.get_view("req") is .Some(x) { x.as_str() ?? "" } else { "" }
+    }
+    s.engine.world.replaying = false
+}
+
+/// The first line the engine sends: what it restored, and what was in progress when it last stopped.
+priv fn ready_line(s: Session, disk: Disk, req: str, op: u64, name: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ready", true)
+    w.field_u64("revision", s.engine.revision())
+    w.field_str("scene_hash", s.engine.world.scene.hash.hex())
+    w.field_str("last_req", s.last_req)
+    w.field_u64("dropped_bytes", disk.dropped)
+    w.field_str("stopped_req", req)
+    w.field_u64("stopped_op", op)
+    w.field_str("stopped_name", name)
+    w.end_object()
+    w.finish()
+}
+
+priv fn send(text: [u8]) -> bool needs { std.sys.Stdio } {
+    let line = std.bytes.Bytes.with_capacity(text.len + 1)
+    line.push_bytes(text)
+    line.push_byte('\n')
+    try { std.sys.Stdio.write_out_or_broken_pipe(line)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// The engine process. Exit code 3 means the project could not be opened, and the reason was sent.
+pub fn engine_main(dir: str, out_dir: str, move crash: Crash) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let opened = try { Disk.open(dir, out_dir)? } catch {
+        f => {
+            let _ = send(std.bytes.of_str(fault_json(f)))
+            return 3u8
+        }
+    }
+    let (disk, bytes) = move opened
+    let s = Session { engine: Engine.new(), crash: move crash, last_req: "" }
+    let code = engine_loop(mut s, mut disk, bytes)
+    disk.close()
+    code
+}
+
+priv fn engine_loop(mut s: Session, mut disk: Disk, bytes: std.bytes.Bytes) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try { replay(mut s, bytes)? } catch {
+        f => {
+            let _ = send(std.bytes.of_str(fault_json(f)))
+            return 3u8
+        }
+    }
+    let was = disk.unfinished.split(" ")
+    let known = was.len() >= 3
+    let req: str = if known { was[0].clone() } else { "" }
+    let op: u64 = if known { (std.json.Value.parse(was[1]) ?? std.json.Value.Null).as_u64() ?? 0 } else { 0u64 }
+    let name: str = if known { was[2].clone() } else { "" }
+    if known {
+        s.engine.notice = if req == s.last_req { "the engine stopped just after saving a run, before its reply was sent; that run is in the scene" }
+            else { "the engine stopped during operation $op ($name) of a run that was not saved; nothing from that run is in the scene" }
+    }
+    if !send(std.bytes.of_str(ready_line(s, disk, req, op, name))) { return 0u8 }
+    disk.note("", 0, "") catch { Fault { .. } => () }
+
+    let lines = Lines.new(MAX_LINE + 128)
+    let chunk = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    loop {
+        match lines.next() {
+            .NeedMore => {
+                chunk.clear()
+                let n = try { std.sys.Stdio.read_in(mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+                if n == 0 { return 0u8 }
+                lines.feed(chunk)
+            }
+            .TooLong => return 1u8
+            .Text { bytes } => {
+                let line = bytes
+                let k: u64 = 0
+                while k < line.len() && line[k] != ' ' { k += 1 }
+                let from = std.num.min(k + 1, line.len())
+                let token = std.text.from_utf8_lossy(line[..k])
+                out.clear()
+                handle_line(mut s, mut disk, line[from..], token, mut out)
+                if !send(out) { return 0u8 }
+            }
+        }
+    }
+}

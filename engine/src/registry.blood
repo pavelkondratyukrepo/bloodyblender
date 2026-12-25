@@ -1,0 +1,393 @@
+/// The one list of operations. Schemas, help, search, validation and dispatch all come from here, so
+/// they cannot disagree, and an operation that is not here does not exist.
+namespace bb
+
+@derive(Copy, Eq)
+pub enum OpKind { AddBox, AddCylinder, AddUvSphere, Transform, Extrude, RadialArray, Delete, ExportGlb }
+
+pub enum ParamType {
+    Num { min: f64, max: f64 }
+    /// Like `Num`, but a negative value is refused as unsupported rather than out of range.
+    Outward { min: f64, max: f64 }
+    /// An angle that may not be zero.
+    Turn { max: f64 }
+    Int { min: u64, max: u64 }
+    Vec3 { min: f64, max: f64 }
+    /// Three factors, negative to mirror, never zero.
+    Scale { min: f64, max: f64 }
+    /// A new, unused object name.
+    Name
+    /// An existing object, by name or handle.
+    Target
+    /// An existing object, or null for none.
+    Parent
+    Faces
+    Tag
+    Choice { options: Vec<str> }
+    Flag
+    File
+    Text { max: u64 }
+    /// A list of operations; the engine reads it one by one.
+    Ops
+    /// A list of operation names.
+    OpNames
+}
+
+pub struct ParamDef {
+    pub name: str
+    pub ty: ParamType
+    pub doc: str
+    pub required: bool = false
+    /// JSON text used when the parameter is left out; empty when leaving it out means something else.
+    pub default: str = ""
+}
+
+pub struct OpDef {
+    pub kind: OpKind
+    pub name: str
+    pub summary: str
+    /// Extra words an agent might search for.
+    pub words: str
+    pub effects: str
+    pub details: str
+    pub example: str
+    pub params: Vec<ParamDef>
+}
+
+pub const MIN_LEN: f64 = 0.0001
+pub const MAX_LEN: f64 = 100000.0
+pub const MAX_SCALE: f64 = 10000.0
+pub const MAX_FACES: u64 = 2_200_000
+pub const MAX_OBJECTS: u64 = 100_000
+pub const MAX_NAME: u64 = 63
+
+priv fn placed(move own: Vec<ParamDef>) -> Vec<ParamDef> {
+    let out: Vec<ParamDef> = [ParamDef { name: "name", ty: .Name, required: true, doc: "Name of the new object. Must not be in use." }]
+    out.append_move(move own)
+    out.push(ParamDef { name: "location_m", ty: .Vec3 { min: -MAX_LEN, max: MAX_LEN }, default: "[0,0,0]", doc: "Position of the object's origin, relative to its parent. Z is up." })
+    out.push(ParamDef { name: "rotation_deg", ty: .Vec3 { min: -36000.0, max: 36000.0 }, default: "[0,0,0]", doc: "Turns about X, then Y, then Z (Blender's XYZ Euler order)." })
+    out.push(ParamDef { name: "scale", ty: .Scale { min: MIN_LEN, max: MAX_SCALE }, default: "[1,1,1]", doc: "Scale factors along the object's own axes. Negative mirrors." })
+    out.push(ParamDef { name: "parent", ty: .Parent, default: "null", doc: "Object this one is attached to, or null." })
+    out
+}
+
+/// Every operation, in the order they are listed to an agent.
+pub fn registry() -> Vec<OpDef> {
+    [
+        OpDef {
+            kind: .AddBox
+            name: "add_box"
+            summary: "Add a box, centred on its origin."
+            words: "cube cuboid block crate wall slab plate primitive create new mesh"
+            effects: "creates 1 object"
+            details: "Face tags: top (+Z), bottom, front (-Y), back (+Y), left (-X), right (+X)."
+            example: r#"{"op":"add_box","name":"crate","size_m":[1,1,0.5],"location_m":[0,0,0.25]}"#
+            params: placed([
+                ParamDef { name: "size_m", ty: .Vec3 { min: MIN_LEN, max: MAX_LEN }, default: "[2,2,2]", doc: "Full width, depth and height (X, Y, Z)." },
+            ])
+        }
+        OpDef {
+            kind: .AddCylinder
+            name: "add_cylinder"
+            summary: "Add a closed cylinder or prism along Z, centred on its origin."
+            words: "drum pipe column pillar tube disc wheel prism round primitive create new mesh"
+            effects: "creates 1 object"
+            details: "Face tags: top, bottom, side. Each end is one face with `sides` corners."
+            example: r#"{"op":"add_cylinder","name":"drum","radius_m":2,"height_m":1,"sides":64}"#
+            params: placed([
+                ParamDef { name: "radius_m", ty: .Num { min: MIN_LEN, max: MAX_LEN }, default: "1", doc: "Distance from the axis to each corner." },
+                ParamDef { name: "height_m", ty: .Num { min: MIN_LEN, max: MAX_LEN }, default: "2", doc: "Full height along Z." },
+                ParamDef { name: "sides", ty: .Int { min: 3, max: 1024 }, default: "32", doc: "Number of flat sides." },
+            ])
+        }
+        OpDef {
+            kind: .AddUvSphere
+            name: "add_uv_sphere"
+            summary: "Add a sphere made of rings and segments, centred on its origin."
+            words: "ball globe dome round primitive create new mesh"
+            effects: "creates 1 object"
+            details: "Face tag: surface. Segments times rings gives the number of faces."
+            example: r#"{"op":"add_uv_sphere","name":"ball","radius_m":0.5,"segments":32,"rings":16,"location_m":[3,0,0.5]}"#
+            params: placed([
+                ParamDef { name: "radius_m", ty: .Num { min: MIN_LEN, max: MAX_LEN }, default: "1", doc: "Distance from the centre to each corner." },
+                ParamDef { name: "segments", ty: .Int { min: 3, max: 2048 }, default: "32", doc: "Divisions around Z." },
+                ParamDef { name: "rings", ty: .Int { min: 3, max: 1024 }, default: "16", doc: "Divisions from pole to pole." },
+            ])
+        }
+        OpDef {
+            kind: .Transform
+            name: "transform"
+            summary: "Place an object: set its location, rotation, scale or parent."
+            words: "move rotate turn scale resize mirror flip parent attach detach position translate"
+            effects: "changes 1 object; its children move with it"
+            details: "Values replace the old ones; what you leave out stays as it is. Values are relative to the parent. Changing the parent keeps those values, so the object may jump."
+            example: r#"{"op":"transform","target":"crate","location_m":[0,0,2],"rotation_deg":[0,0,45]}"#
+            params: [
+                ParamDef { name: "target", ty: .Target, required: true, doc: "Object to place." }
+                ParamDef { name: "location_m", ty: .Vec3 { min: -MAX_LEN, max: MAX_LEN }, doc: "New position relative to the parent." }
+                ParamDef { name: "rotation_deg", ty: .Vec3 { min: -36000.0, max: 36000.0 }, doc: "New turns about X, then Y, then Z." }
+                ParamDef { name: "scale", ty: .Scale { min: MIN_LEN, max: MAX_SCALE }, doc: "New scale factors. Negative mirrors." }
+                ParamDef { name: "parent", ty: .Parent, doc: "New parent, or null to detach." }
+            ]
+        }
+        OpDef {
+            kind: .Extrude
+            name: "extrude"
+            summary: "Push chosen faces outward together and close the gap with walls."
+            words: "pull raise thicken lengthen boss pillar step faces"
+            effects: "changes the mesh of 1 object, or of every object sharing it"
+            details: "The faces move along their average direction. Moved faces gain the tag cap, new walls the tag wall; old tags stay. Pushing inward is not supported yet, because it needs booleans."
+            example: r#"{"op":"extrude","target":"crate","faces":"top","distance_m":0.25,"tag":"lid"}"#
+            params: [
+                ParamDef { name: "target", ty: .Target, required: true, doc: "Object to edit." }
+                ParamDef { name: "faces", ty: .Faces, required: true, doc: "" }
+                ParamDef { name: "distance_m", ty: .Outward { min: MIN_LEN, max: MAX_LEN }, required: true, doc: "How far to push, measured in the object's own space, before its scale." }
+                ParamDef { name: "tag", ty: .Tag, doc: "Extra tag for the moved faces, to find them again later." }
+                ParamDef { name: "apply_to", ty: .Choice { options: ["this_object", "all_sharing"] }, default: r#""this_object""#, doc: "When several objects share the mesh: give this one its own copy, or change them all." }
+            ]
+        }
+        OpDef {
+            kind: .RadialArray
+            name: "radial_array"
+            summary: "Repeat an object in a circle. The copies share its mesh."
+            words: "circular polar array duplicate copy instance ring repeat around columns bays"
+            effects: "creates count - 1 objects"
+            details: "Copies are named after the original with .001, .002 and so on, skipping names in use. Children of the original are not copied."
+            example: r#"{"op":"radial_array","target":"ball","count":12}"#
+            params: [
+                ParamDef { name: "target", ty: .Target, required: true, doc: "Object to repeat. It stays where it is and counts as the first." }
+                ParamDef { name: "count", ty: .Int { min: 2, max: 10000 }, required: true, doc: "Total number, including the original." }
+                ParamDef { name: "axis", ty: .Choice { options: ["x", "y", "z"] }, default: r#""z""#, doc: "Direction of the axis, in the parent's space." }
+                ParamDef { name: "center_m", ty: .Vec3 { min: -MAX_LEN, max: MAX_LEN }, default: "[0,0,0]", doc: "A point on the axis, in the parent's space." }
+                ParamDef { name: "angle_deg", ty: .Turn { max: 360.0 }, default: "360", doc: "Angle to fill. 360 spaces the copies evenly around the circle; less puts the last copy exactly at this angle." }
+            ]
+        }
+        OpDef {
+            kind: .Delete
+            name: "delete"
+            summary: "Delete an object."
+            words: "remove erase clear"
+            effects: "deletes 1 object, or it and everything attached to it"
+            details: "Its handle stops working for good, even if a later object takes the same index. Undo brings it back."
+            example: r#"{"op":"delete","target":"crate"}"#
+            params: [
+                ParamDef { name: "target", ty: .Target, required: true, doc: "Object to delete." }
+                ParamDef { name: "children", ty: .Choice { options: ["refuse", "delete"] }, default: r#""refuse""#, doc: "If other objects are attached to it: refuse, or delete them too." }
+            ]
+        }
+        OpDef {
+            kind: .ExportGlb
+            name: "export_glb"
+            summary: "Write the whole scene to a .glb file (glTF 2.0)."
+            words: "save file gltf output write"
+            effects: "writes 1 file; the scene does not change"
+            details: "Files go to the folder the server was started with. Must be the last operation of a run. Positions are rounded to 32 bits, and normals, UVs and materials are not written yet."
+            example: r#"{"op":"export_glb","file":"crate.glb"}"#
+            params: [
+                ParamDef { name: "file", ty: .File, required: true, doc: "File name only, ending in .glb." }
+                ParamDef { name: "overwrite", ty: .Flag, default: "false", doc: "Replace the file if it exists." }
+            ]
+        }
+    ]
+}
+
+pub fn find_op(ops: Vec<OpDef>, name: str) -> Option<u64> { ops.find_index({ o => o.name == name }) }
+
+pub fn op_names(ops: Vec<OpDef>) -> Vec<str> { ops.map({ o => o.name.clone() }) }
+
+pub const SELECTOR_HELP: str = "Which faces. A tag (top), all, normal:+z (faces pointing that way within 1 degree; also -z, +x, -x, +y, -y), max:z or min:z (faces lying at the highest or lowest point along an axis). Combine with ! (not), & (and), | (or): side & !normal:+x"
+
+priv fn number_schema(mut w: std.json.Writer, min: f64, max: f64) {
+    w.field_str("type", "number")
+    w.field_f64("minimum", min)
+    w.field_f64("maximum", max)
+}
+
+priv fn triple_schema(mut w: std.json.Writer, min: f64, max: f64) {
+    w.field_str("type", "array")
+    w.key("items")
+    w.begin_object()
+    number_schema(mut w, min, max)
+    w.end_object()
+    w.field_u64("minItems", 3)
+    w.field_u64("maxItems", 3)
+}
+
+priv fn text_schema(mut w: std.json.Writer, max: u64) {
+    w.field_str("type", "string")
+    w.field_u64("minLength", 1)
+    w.field_u64("maxLength", max)
+}
+
+/// The registry's names as an `enum`.
+priv fn write_names(mut w: std.json.Writer) {
+    w.key("enum")
+    w.begin_array()
+    for n in op_names(registry()) { w.str(n) }
+    w.end_array()
+}
+
+/// Parameters as the JSON Schema of one object. `op` is the fixed operation name, or empty for a tool.
+pub fn write_params(params: Vec<ParamDef>, op: str, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("type", "object")
+    w.key("properties")
+    w.begin_object()
+    if !op.is_empty() {
+        w.key("op")
+        w.begin_object()
+        w.field_str("const", op)
+        w.end_object()
+    }
+    for p in params {
+        w.key(p.name)
+        p.write_schema(mut w)
+    }
+    w.end_object()
+    w.key("required")
+    w.begin_array()
+    if !op.is_empty() { w.str("op") }
+    for p in params { if p.required { w.str(p.name) } }
+    w.end_array()
+    w.field_bool("additionalProperties", false)
+    w.end_object()
+}
+
+/// One parameter as JSON Schema.
+pub fn ParamDef.write_schema(p: ParamDef, mut w: std.json.Writer) {
+    w.begin_object()
+    let doc = p.doc.clone()
+    match p.ty {
+        .Num { min, max } => number_schema(mut w, min, max)
+        .Outward { min, max } => number_schema(mut w, min, max)
+        .Turn { max } => {
+            number_schema(mut w, -max, max)
+            w.key("not")
+            w.begin_object()
+            w.field_u64("const", 0)
+            w.end_object()
+        }
+        .Int { min, max } => {
+            w.field_str("type", "integer")
+            w.field_u64("minimum", min)
+            w.field_u64("maximum", max)
+        }
+        .Vec3 { min, max } => triple_schema(mut w, min, max)
+        .Scale { min, max } => {
+            triple_schema(mut w, -max, max)
+            doc.push(" No factor may be closer to zero than $min.")
+        }
+        .Name => text_schema(mut w, MAX_NAME)
+        .Target => {
+            text_schema(mut w, MAX_NAME)
+            doc.push(" Give its name or handle.")
+        }
+        .Parent => {
+            w.key("type")
+            w.begin_array()
+            w.str("string")
+            w.str("null")
+            w.end_array()
+            doc.push(" Give a name or handle.")
+        }
+        .Faces => {
+            text_schema(mut w, 200)
+            doc.push(SELECTOR_HELP)
+        }
+        .Tag => {
+            text_schema(mut w, 32)
+            w.field_str("pattern", "^[a-z][a-z0-9_]*$$")
+        }
+        .Choice { options } => {
+            w.key("enum")
+            w.begin_array()
+            for o in options { w.str(o) }
+            w.end_array()
+        }
+        .Flag => w.field_str("type", "boolean")
+        .File => {
+            w.field_str("type", "string")
+            w.field_str("pattern", "^[A-Za-z0-9_][A-Za-z0-9_. -]{0,99}[.]glb$$")
+        }
+        .Text { max } => {
+            w.field_str("type", "string")
+            w.field_u64("maxLength", max)
+        }
+        .Ops => {
+            w.field_str("type", "array")
+            w.field_u64("minItems", 1)
+            w.field_u64("maxItems", MAX_OPS)
+            w.key("items")
+            w.begin_object()
+            w.field_str("type", "object")
+            w.key("properties")
+            w.begin_object()
+            w.key("op")
+            w.begin_object()
+            write_names(mut w)
+            w.end_object()
+            w.end_object()
+            w.key("required")
+            w.begin_array()
+            w.str("op")
+            w.end_array()
+            w.end_object()
+        }
+        .OpNames => {
+            w.field_str("type", "array")
+            w.field_u64("minItems", 1)
+            w.key("items")
+            w.begin_object()
+            write_names(mut w)
+            w.end_object()
+        }
+    }
+    if !p.default.is_empty() { try { w.field_raw("default", p.default)? } catch { std.json.Bad { .. } => assert false } }
+    w.field_str("description", doc)
+    w.end_object()
+}
+
+/// Everything an agent needs to call one operation.
+pub fn OpDef.write_help(o: OpDef, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("op", o.name)
+    w.field_str("summary", o.summary)
+    w.field_str("details", o.details)
+    w.field_str("effects", o.effects)
+    w.key("params")
+    write_params(o.params, o.name, mut w)
+    try { w.field_raw("example", o.example)? } catch { std.json.Bad { .. } => assert false }
+    w.end_object()
+}
+
+const SMALL_WORDS: [str; 12] = ["the", "and", "for", "with", "into", "from", "that", "this", "how", "all", "any", "make"]
+
+priv fn words_of(s: str) -> Vec<str> {
+    let text = std.text.ascii_lower_str(s)
+    for c in ["_", ",", ".", "-", "(", ")", ":", "?"] { text = text.replace(c, " ") }
+    let out: Vec<str> = []
+    for w in text.split(" ") { if w.len() > 2 { out.push(w.clone()) } }
+    for c in SMALL_WORDS { out.retain { w => w != c } }
+    out
+}
+
+priv fn hits(words: Vec<str>, w: str) -> bool { words.any({ x => x.starts_with(w) || (x.len() > 3 && w.starts_with(x)) }) }
+
+/// Operations matching a few words, best first. An empty query matches everything.
+pub fn search_ops(ops: Vec<OpDef>, query: str) -> Vec<u64> {
+    let words = words_of(query)
+    let found: Vec<(u64, u64)> = []
+    for i in 0..ops.len() {
+        let o = ops[i]
+        let score: u64 = if query.trim().is_empty() { 1 } else { 0 }
+        let name = words_of(o.name)
+        let text = words_of("${o.summary} ${o.words}")
+        for w in words {
+            if hits(name, w) { score += 4 }
+            if hits(text, w) { score += 2 }
+        }
+        if score > 0 { found.push((score, i)) }
+    }
+    found.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    found.map({ h => h.1 })
+}

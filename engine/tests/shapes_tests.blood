@@ -1,0 +1,172 @@
+namespace bb
+
+priv fn picks(d: MeshData, tag: str) -> Vec<bool> {
+    let bit = d.clone_tag(tag)
+    Vec.from_fn(d.faces()) { f => (d.tags[f] & bit) != 0 }
+}
+
+priv fn MeshData.clone_tag(d: MeshData, tag: str) -> u32 {
+    for i in 0..d.tag_names.len() { if d.tag_names[i] == tag { return 1u32 << i.to_u32() } }
+    0
+}
+
+test "a box is a solid with the right measurements" {
+    let r = check_mesh(make_box(v3(2.0, 3.0, 4.0)))
+    assert r.verts == 8 && r.edges == 12 && r.faces == 6 && r.tris == 12
+    assert r.faults(.Closed).is_empty()
+    assert r.volume == 24.0 && r.area == 52.0
+    assert r.min == v3(-1.0, -1.5, -2.0) && r.max == v3(1.0, 1.5, 2.0)
+}
+
+test "cylinders and spheres are solids at every small size" {
+    for n in 3..20 {
+        let c = check_mesh(make_cylinder(2.0, 3.0, n))
+        assert c.faults(.Closed).is_empty()
+        assert c.verts == 2 * n && c.faces == n + 2 && c.edges == 3 * n
+        let (s, _) = sin_cos_deg(360.0 / n.to_f64())
+        assert (c.volume - 0.5 * n.to_f64() * 4.0 * s * 3.0).abs() < 1e-9
+        for k in 3..9 {
+            let u = check_mesh(make_uv_sphere(1.5, n, k))
+            assert u.faults(.Closed).is_empty()
+            assert u.verts == 2 + n * (k - 1) && u.faces == n * k
+        }
+    }
+}
+
+test "extruding one face of a box adds volume and keeps it solid" {
+    let d = make_box(v3(2.0, 2.0, 2.0))
+    let p = picks(d, "top")
+    let step = extrude(mut d, p, 1.5, .Some("lid"))?
+    assert step == v3(0.0, 0.0, 1.5)
+    let r = check_mesh(d)
+    assert r.faults(.Closed).is_empty()
+    assert r.verts == 12 && r.faces == 10 && r.volume == 14.0
+    assert d.tag_names.contains("lid") && (d.tags[0] & d.clone_tag("lid")) != 0
+}
+
+test "extruding every face of a sphere cap moves the middle vertices without leaving any behind" {
+    let d = make_uv_sphere(1.0, 12, 8)
+    // Vertex 1 is the north pole: choose every face touching the last ring or the pole.
+    let p: Vec<bool> = Vec.from_fn(d.faces()) { f => f >= 12 * 6 }
+    let before = check_mesh(d)
+    extrude(mut d, p, 0.5, .None)?
+    let r = check_mesh(d)
+    assert r.faults(.Closed).is_empty()
+    assert r.verts == before.verts + 12 && r.faces == before.faces + 12
+    assert r.volume > before.volume
+}
+
+/// A 2x2 plate, one unit thick: tops of opposite quarters only touch at the middle vertex.
+priv fn plate() -> MeshData {
+    let d = MeshData.empty()
+    for z in 0..2 { for y in 0..3 { for x in 0..3 { d.add_vert(v3(x.to_f64(), y.to_f64(), z.to_f64())) } } }
+    for y in 0u32..2 {
+        for x in 0u32..2 {
+            let a = y * 3 + x
+            d.add_face([a + 9, a + 10, a + 13, a + 12], 0)
+            d.add_face([a, a + 3, a + 4, a + 1], 0)
+        }
+    }
+    for i in 0u32..2 {
+        d.add_face([i, i + 1, i + 10, i + 9], 0)
+        d.add_face([i + 7, i + 6, i + 15, i + 16], 0)
+        d.add_face([i * 3 + 3, i * 3, i * 3 + 9, i * 3 + 12], 0)
+        d.add_face([i * 3 + 2, i * 3 + 5, i * 3 + 14, i * 3 + 11], 0)
+    }
+    d
+}
+
+test "faces that touch only at a corner are caught by the check, not passed off as a solid" {
+    let d = plate()
+    assert check_mesh(d).faults(.Closed).is_empty()
+    let p: Vec<bool> = Vec.from_fn(d.faces()) { f => f == 0 || f == 6 }
+    extrude(mut d, p, 1.0, .None)?
+    let r = check_mesh(d)
+    // Two pillars standing corner to corner share one vertical edge with four faces.
+    assert r.crowded_edges == 1 && r.doubled_verts == 1
+    assert !r.faults(.Closed).is_empty()
+}
+
+test "extrude refuses what it cannot do" {
+    let d = make_cylinder(1.0, 1.0, 8)
+    let sides = picks(d, "side")
+    let a = try { extrude(mut d, sides, 1.0, .None)?; "ok" } catch { ExtrudeError.NoDirection => "none", _ => "other" }
+    assert a == "none"
+    // Every side but one: some of them face away from the average direction.
+    let most = picks(d, "side")
+    most[0] = false
+    let b = try { extrude(mut d, most, 1.0, .None)?; "ok" } catch { ExtrudeError.Inward { faces } => "inward $faces", _ => "other" }
+    assert b == "inward 2"
+}
+
+test "extruding all faces but one stretches the solid" {
+    let b = make_box(v3(1.0, 1.0, 1.0))
+    extrude(mut b, [true, true, true, false, true, true], 1.0, .None)?
+    let r = check_mesh(b)
+    assert r.faults(.Closed).is_empty() && r.volume == 2.0 && r.verts == 12
+}
+
+test "faults are found: hole, flipped face, inside out, pinch, extra face" {
+    let hole = make_box(v3(1.0, 1.0, 1.0))
+    hole.start.truncate(5)
+    hole.tags.truncate(5)
+    hole.corner.truncate(20)
+    assert check_mesh(hole).open_edges == 4
+    assert !check_mesh(hole).faults(.Closed).is_empty() && check_mesh(hole).faults(.OpenOk).is_empty()
+
+    let flip = make_box(v3(1.0, 1.0, 1.0))
+    flip.corner[0] = 7
+    flip.corner[1] = 6
+    flip.corner[2] = 5
+    flip.corner[3] = 4
+    assert check_mesh(flip).winding_faults == 4
+
+    let inside = make_box(v3(1.0, 1.0, 1.0))
+    for v in 0..8 { inside.pos[v * 3] = 0.0 - inside.pos[v * 3] }
+    assert inside.verts() == 8 && check_mesh(inside).volume == -1.0
+    assert !check_mesh(inside).faults(.Closed).is_empty()
+
+    // Two boxes meeting at one corner.
+    let pinch = make_box(v3(1.0, 1.0, 1.0))
+    let other = make_box(v3(1.0, 1.0, 1.0))
+    for v in 0u32..8 { pinch.add_vert(other.point(v).add(v3(1.0, 1.0, 1.0))) }
+    for f in 0..6 {
+        let c = other.first(f)
+        pinch.add_face([other.corner[c] + 8, other.corner[c + 1] + 8, other.corner[c + 2] + 8, other.corner[c + 3] + 8], 0)
+    }
+    let r = check_mesh(pinch)
+    assert r.pinched_verts == 1 && r.open_edges == 0 && r.crowded_edges == 0
+
+    let extra = make_box(v3(1.0, 1.0, 1.0))
+    extra.add_face([0u32, 1, 6], 0)
+    assert check_mesh(extra).crowded_edges == 1
+}
+
+test "a concave quad is split along the diagonal that stays inside" {
+    // Derived from Sculta v0.5.0 (9e02c2a) test_issue_183_concave_quad_triangulation_and_glb, GPL-3.0-or-later.
+    let d = MeshData.empty()
+    for p in [v3(0.0, 0.0, 0.0), v3(2.0, 0.0, 0.0), v3(0.5, 0.5, 0.0), v3(0.0, 2.0, 0.0)] { d.add_vert(p) }
+    for turn in 0u32..4 {
+        d.start.clear()
+        d.tags.clear()
+        d.corner.clear()
+        d.add_face([turn % 4, (turn + 1) % 4, (turn + 2) % 4, (turn + 3) % 4], 0)
+        let tri: Vec<u32> = []
+        assert d.triangulate(0, mut tri)
+        for t in 0..2 {
+            let a = d.point(d.corner[tri[t * 3].to_u64()])
+            let b = d.point(d.corner[tri[t * 3 + 1].to_u64()])
+            let c = d.point(d.corner[tri[t * 3 + 2].to_u64()])
+            assert b.sub(a).cross(c.sub(a)).z > 0.0
+        }
+    }
+}
+
+test "a concave face with five sides is refused, not split wrongly" {
+    let d = MeshData.empty()
+    for p in [v3(0.0, 0.0, 0.0), v3(2.0, 0.0, 0.0), v3(2.0, 2.0, 0.0), v3(1.0, 0.5, 0.0), v3(0.0, 2.0, 0.0)] { d.add_vert(p) }
+    d.add_face([0u32, 1, 2, 3, 4], 0)
+    let tri: Vec<u32> = []
+    assert !d.triangulate(0, mut tri)
+    assert check_mesh(d).degenerate_faces == 1
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "bloody"
+    version: "0.0.1"
+    entry: "bb.main"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

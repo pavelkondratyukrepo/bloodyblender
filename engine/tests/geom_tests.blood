@@ -1,0 +1,31 @@
+namespace bb
+
+priv fn near(a: V3, b: V3) -> bool { a.sub(b).within(1e-12) }
+
+test "sine and cosine are exact at right angles" {
+    let (s, c) = sin_cos_deg(90.0)
+    assert s == 1.0 && c == 0.0
+    let (s2, c2) = sin_cos_deg(-90.0)
+    assert s2 == -1.0 && c2 == 0.0
+    let (s3, c3) = sin_cos_deg(540.0)
+    assert s3 == 0.0 && c3 == -1.0
+}
+
+test "euler angles apply x, then y, then z" {
+    let q = Quat.from_euler_deg(v3(90.0, 0.0, 90.0))
+    let m = M34.from_parts(v3(1.0, 2.0, 3.0), q, v3(1.0, 1.0, 1.0))
+    // +Y goes to +Z by the x turn, which the z turn leaves alone.
+    assert near(m.point(v3(0.0, 1.0, 0.0)), v3(1.0, 2.0, 4.0))
+    assert near(q.to_euler_deg(), v3(90.0, 0.0, 90.0))
+}
+
+test "euler angles survive a round trip" {
+    for e in [v3(10.0, 20.0, 30.0), v3(-170.0, 45.0, 99.0), v3(0.0, 0.0, 180.0)] {
+        assert near(Quat.from_euler_deg(e).to_euler_deg(), e)
+    }
+}
+
+test "a mirrored transform has a negative determinant" {
+    let m = M34.from_parts(v3(0.0, 0.0, 0.0), Quat.about(1, 33.0), v3(-2.0, 3.0, 4.0))
+    assert (m.det() + 24.0).abs() < 1e-12
+}

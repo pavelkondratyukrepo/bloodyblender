@@ -1,0 +1,284 @@
+/// Objects, handles and derived state. `Scene.set` is the only way anything changes, so names,
+/// children, free slots, the scene hash and the stale marks always agree with the objects.
+namespace bb
+
+/// Index plus generation. A slot gets a new generation for every new object, so a handle to a
+/// deleted object never means the object that took its place.
+@derive(Copy, Eq)
+pub struct Handle { pub index: u32, pub gen: u32 }
+
+pub fn Handle.text(h: Handle) -> str { "#${h.index}.${h.gen}" }
+
+/// Reads `#index.generation`.
+pub fn parse_handle(s: str) -> Option<Handle> {
+    if !s.starts_with("#") { return .None }
+    let rest: str = s[1..].clone()
+    let parts = rest.split(".")
+    if parts.len() != 2 { return .None }
+    try { .Some(Handle { index: std.num.parse_u32(parts[0])?, gen: std.num.parse_u32(parts[1])? }) } catch { _ => .None }
+}
+
+pub struct Object {
+    pub name: str
+    pub gen: u32
+    pub mesh: u32
+    pub loc: V3
+    pub rot: Quat
+    pub scale: V3
+    pub parent: Option<Handle>
+    pub strict: Strictness
+}
+
+priv fn no_object() -> Object {
+    Object { name: "", gen: 0, mesh: 0, loc: V3 {}, rot: Quat {}, scale: v3(1.0, 1.0, 1.0), parent: .None, strict: .Closed }
+}
+
+/// Worked out from an object, its ancestors and its mesh; never saved.
+@derive(Copy, Eq)
+pub struct Derived { pub world: M34 = M34 {}, pub min: V3 = V3 {}, pub max: V3 = V3 {}, pub fresh: bool = false, priv spread: bool = false }
+
+pub struct Scene {
+    /// One per slot; meaningless where `used` is false. Not a list of options, because Blood cannot
+    /// lend a view of what is inside one.
+    priv objects: Vec<Object>
+    pub used: Vec<bool>
+    /// The last generation given out per slot. Undo never lowers it.
+    pub gens: Vec<u32>
+    pub derived: Vec<Derived>
+    /// Content hash of each object, zero for an empty slot.
+    priv hashes: Vec<Fp>
+    pub children: Vec<Vec<u32>>
+    priv free: std.BTreeMap<u32, bool>
+    priv names: Map<str, u32>
+    priv stale: Vec<u32>
+    pub count: u64
+    /// Sum of the object hashes, so one change updates it without visiting the rest.
+    pub hash: Fp
+}
+
+pub fn Scene.new() -> Scene {
+    Scene { objects: [], used: [], gens: [], derived: [], hashes: [], children: [], free: std.BTreeMap.new(), names: Map.new(), stale: [], count: 0, hash: Fp {} }
+}
+
+/// The object in a slot, if the slot is in use.
+pub fn Scene.at(s: Scene, i: u32) -> Option<view Object> {
+    if i.to_u64() >= s.used.len() || !s.used[i.to_u64()] { return .None }
+    s.objects.get_view(i.to_u64())
+}
+
+/// The object in a slot known to be in use. Asking for an empty slot is a bug and stops the engine.
+pub fn Scene.obj(s: Scene, i: u32) -> view Object {
+    assert s.used[i.to_u64()]
+    s.objects[i.to_u64()]
+}
+
+pub fn Scene.handle(s: Scene, i: u32) -> Handle { Handle { index: i, gen: s.obj(i).gen } }
+
+/// The slot a handle refers to, or `.None` when that object is gone.
+pub fn Scene.resolve(s: Scene, h: Handle) -> Option<u32> {
+    let .Some(o) = s.at(h.index) else { return .None }
+    if o.gen == h.gen { .Some(h.index) } else { .None }
+}
+
+pub fn Scene.by_name(s: Scene, name: str) -> Option<u32> { s.names.lookup(name) }
+
+priv fn put_v3(mut b: std.bytes.Bytes, v: V3) {
+    b.push_u64_le((v.x + 0.0).to_bits())
+    b.push_u64_le((v.y + 0.0).to_bits())
+    b.push_u64_le((v.z + 0.0).to_bits())
+}
+
+priv fn hash_object(i: u32, o: Object, mesh: Fp) -> Fp {
+    let b = std.bytes.Bytes.with_capacity(256)
+    b.push_u32_le(i)
+    b.push_u32_le(o.gen)
+    put_text(mut b, o.name)
+    put_fp(mut b, mesh)
+    put_v3(mut b, o.loc)
+    put_v3(mut b, v3(o.rot.x, o.rot.y, o.rot.z))
+    b.push_u64_le(o.rot.w.to_bits())
+    put_v3(mut b, o.scale)
+    if o.parent is .Some(p) {
+        b.push_u32_le(p.index + 1)
+        b.push_u32_le(p.gen)
+    } else {
+        b.push_u64_le(0)
+    }
+    b.push_byte(if o.strict == .Closed { 0 } else { 1 })
+    fp_of(b)
+}
+
+/// The slot and generation the next new object will get: always the lowest empty slot, so replaying
+/// the same operations gives the same handles.
+pub fn Scene.next_handle(s: Scene) -> Handle {
+    let i = match s.free.first_key_value_cloned() {
+        .Some(kv) => kv.0
+        .None => s.used.len().to_u32()
+    }
+    let gen = if i.to_u64() < s.gens.len() { s.gens[i.to_u64()] } else { 0u32 }
+    Handle { index: i, gen: gen + 1 }
+}
+
+/// Puts an object in a slot, or empties it, and returns what was there. The new object's `gen`
+/// must come from `next_handle` or from an earlier revision.
+pub fn Scene.set(mut s: Scene, i: u32, move new: Option<Object>, store: Store) -> Option<Object> {
+    let k = i.to_u64()
+    while s.used.len() <= k {
+        s.free.insert(s.used.len().to_u32(), true)
+        s.used.push(false)
+        s.objects.push(no_object())
+        s.gens.push(0)
+        s.derived.push(Derived {})
+        s.hashes.push(Fp {})
+        s.children.push([])
+    }
+    let was_used = s.used[k]
+    let fp = Fp {}
+    let subtree = true
+    let old_parent: Option<Handle> = .None
+    if was_used {
+        let old = s.objects[k]
+        old_parent = old.parent
+        if new is .Some(n) {
+            // A new mesh or name leaves children where they are.
+            subtree = !(n.loc == old.loc && n.rot == old.rot && n.scale == old.scale && n.parent == old.parent)
+        }
+        let old_name = old.name.clone()
+        if s.names.lookup(old_name) == .Some(i) { s.names.remove(old_name) }
+        s.count -= 1
+    }
+    if old_parent is .Some(p) {
+        let list = std.mem.take(mut s.children[p.index.to_u64()])
+        list.retain { c => c != i }
+        s.children[p.index.to_u64()] = move list
+    }
+    if new is .Some(n) {
+        fp = hash_object(i, n, store.meshes[n.mesh.to_u64()].fp)
+        s.names.insert(n.name.clone(), i)
+        s.free.remove(i)
+        s.count += 1
+        s.gens[k] = std.num.max(s.gens[k], n.gen)
+        if n.parent is .Some(p) { s.children[p.index.to_u64()].push(i) }
+    } else {
+        s.free.insert(i, true)
+    }
+    let was = s.hashes[k]
+    s.hash = Fp { a: s.hash.a.wrapping_sub(was.a).wrapping_add(fp.a), b: s.hash.b.wrapping_sub(was.b).wrapping_add(fp.b) }
+    s.hashes[k] = fp
+    s.mark_stale(i, subtree)
+    s.used[k] = new.is_some()
+    let before = std.mem.replace(mut s.objects[k], (move new).unwrap_or(no_object()))
+    if was_used { .Some(before) } else { .None }
+}
+
+/// `spread` says that everything below an object is already marked too. Without it, changing each
+/// link of a long chain would walk the rest of the chain every time.
+priv fn Scene.mark_stale(mut s: Scene, i: u32, subtree: bool) {
+    let todo: Vec<u32> = [i]
+    while todo.try_pop() is .Some(x) {
+        let k = x.to_u64()
+        if x != i && s.derived[k].spread { continue }
+        s.stale.push(x)
+        s.derived[k].fresh = false
+        if subtree {
+            s.derived[k].spread = true
+            for c in s.children[k] { todo.push(c) }
+        }
+    }
+}
+
+/// Recomputes the world transform and bounds of every stale object. Returns how many were recomputed.
+pub fn Scene.evaluate(mut s: Scene, store: Store) -> u64 {
+    let done: u64 = 0
+    let chain: Vec<u32> = []
+    let stale = std.mem.take(mut s.stale)
+    for first in stale {
+        // Ancestors first: walk up while they are stale too, then come back down.
+        chain.clear()
+        let i = first
+        while !s.derived[i.to_u64()].fresh {
+            let .Some(o) = s.at(i) else { break }
+            chain.push(i)
+            let .Some(p) = o.parent else { break }
+            i = p.index
+        }
+        while chain.try_pop() is .Some(x) {
+            let o = s.obj(x)
+            let local = M34.from_parts(o.loc, o.rot, o.scale)
+            let world = if o.parent is .Some(p) { s.derived[p.index.to_u64()].world.mul(local) } else { local }
+            let (lo, hi) = store.bounds(o.mesh, world)
+            s.derived[x.to_u64()] = Derived { world, min: lo, max: hi, fresh: true }
+            done += 1
+        }
+    }
+    done
+}
+
+/// Whether `a` is `b` or one of its ancestors.
+pub fn Scene.is_above(s: Scene, a: u32, b: u32) -> bool {
+    let i = b
+    while i != a {
+        let .Some(p) = s.obj(i).parent else { return false }
+        i = p.index
+    }
+    true
+}
+
+/// Works everything out again from the objects alone and returns the first thing that disagrees with
+/// what the scene remembers. Takes time in proportion to the number of objects.
+pub fn Scene.audit(s: Scene, store: Store) -> Option<str> {
+    let sum = Fp {}
+    let n: u64 = 0
+    let linked: u64 = 0
+    let attached: u64 = 0
+    let world: Vec<Option<M34>> = Vec.filled(s.used.len(), .None)
+    let todo: Vec<u32> = []
+    for k in 0..s.used.len() {
+        let i = k.to_u32()
+        for c in s.children[k] {
+            linked += 1
+            let below = match s.at(c) {
+                .Some(o) => match o.parent { .Some(p) => p.index == i, .None => false }
+                .None => false
+            }
+            if !below { return .Some("slot $c is listed under $i but is not attached to it") }
+        }
+        let .Some(o) = s.at(i) else {
+            if !s.free.contains(i) { return .Some("slot $i is empty but not free") }
+            if !s.children[k].is_empty() { return .Some("empty slot $i has children") }
+            continue
+        }
+        n += 1
+        if s.free.contains(i) { return .Some("slot $i is used and free") }
+        if o.gen > s.gens[k] || o.gen == 0 { return .Some("slot $i has an impossible generation") }
+        if s.names.lookup(o.name) != .Some(i) { return .Some("name of slot $i is not indexed") }
+        if o.mesh.to_u64() >= store.meshes.len() { return .Some("slot $i has no mesh") }
+        let fp = hash_object(i, o, store.meshes[o.mesh.to_u64()].fp)
+        sum = Fp { a: sum.a.wrapping_add(fp.a), b: sum.b.wrapping_add(fp.b) }
+        if o.parent is .Some(p) {
+            attached += 1
+            if s.resolve(p) is .None { return .Some("slot $i has a stale parent") }
+        } else { todo.push(i) }
+    }
+    if n != s.count || n != s.names.len() { return .Some("wrong object count") }
+    if linked != attached { return .Some("$attached objects are attached but $linked are listed as children") }
+    if sum != s.hash { return .Some("wrong scene hash") }
+    // From the roots down, in the same order of multiplication as `evaluate`, so it must match exactly.
+    let reached: u64 = 0
+    while todo.try_pop() is .Some(i) {
+        let k = i.to_u64()
+        if world[k] is .Some(_) { return .Some("slot $i is listed as a child twice") }
+        let o = s.obj(i)
+        let local = M34.from_parts(o.loc, o.rot, o.scale)
+        let above: Option<M34> = if o.parent is .Some(p) { world[p.index.to_u64()] } else { .None }
+        let m = if above is .Some(up) { up.mul(local) } else { local }
+        world[k] = .Some(m)
+        reached += 1
+        let (lo, hi) = store.bounds(o.mesh, m)
+        let d = s.derived[k]
+        if !d.fresh || d.world != m || d.min != lo || d.max != hi { return .Some("derived state of slot $i is wrong") }
+        for c in s.children[k] { todo.push(c) }
+    }
+    if reached != n { return .Some("${n - reached} objects are not below any root") }
+    .None
+}

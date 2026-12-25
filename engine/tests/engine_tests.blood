@@ -1,0 +1,172 @@
+namespace bb
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+/// Runs and commits; returns the error code, or "ok".
+priv fn go(mut e: Engine, ops: str) -> str {
+    let v = json(ops)
+    try {
+        let s = e.stage(v)?
+        e.commit(move s, "")
+        "ok"
+    } catch { Fault { code, .. } => code.text() }
+}
+
+priv fn go_undo(mut e: Engine, to: u64) -> str {
+    try {
+        let s = e.stage_undo(to)?
+        e.commit(move s, "")
+        "ok"
+    } catch { Fault { code, .. } => code.text() }
+}
+
+priv fn sound(e: Engine) -> bool {
+    match e.world.scene.audit(e.world.store) {
+        .None => true
+        .Some(why) => {
+            assert why == ""
+            false
+        }
+    }
+}
+
+test "every example in the registry runs" {
+    let e = Engine.new()
+    for o in registry() {
+        if o.kind == .Delete { continue }
+        assert go(mut e, "[${o.example}]") == "ok"
+        assert sound(e)
+    }
+    assert e.world.scene.count == 14
+    assert go(mut e, r#"[{"op":"delete","target":"crate"}]"#) == "ok"
+}
+
+test "every bad call gives the right error and changes nothing" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a"},{"op":"add_box","name":"b","parent":"a"},{"op":"add_cylinder","name":"c"}]"#) == "ok"
+    let hash = e.world.scene.hash
+    let next = e.world.scene.next_handle()
+    let bytes = e.world.store.bytes
+    let cases: Vec<(str, str)> = [
+        ("bad_request", r#"[]"#),
+        ("bad_request", r#"{"op":"add_box"}"#),
+        ("wrong_type", r#"["add_box"]"#),
+        ("missing_param", r#"[{"name":"x"}]"#),
+        ("wrong_type", r#"[{"op":3}]"#),
+        ("unknown_op", r#"[{"op":"add_cube","name":"x"}]"#),
+        ("missing_param", r#"[{"op":"add_box"}]"#),
+        ("unknown_param", r#"[{"op":"add_box","name":"x","size":1}]"#),
+        ("bad_request", r#"[{"op":"add_box","name":"x","name":"y"}]"#),
+        ("wrong_type", r#"[{"op":"add_box","name":5}]"#),
+        ("wrong_type", r#"[{"op":"add_box","name":"x","size_m":1}]"#),
+        ("wrong_type", r#"[{"op":"add_box","name":"x","size_m":[1,2]}]"#),
+        ("wrong_type", r#"[{"op":"add_box","name":"x","size_m":[1,2,"3"]}]"#),
+        ("out_of_range", r#"[{"op":"add_box","name":"x","size_m":[1,2,0]}]"#),
+        ("out_of_range", r#"[{"op":"add_box","name":"x","size_m":[1,2,-1]}]"#),
+        ("out_of_range", r#"[{"op":"add_box","name":"x","size_m":[1,2,1e999]}]"#),
+        ("out_of_range", r#"[{"op":"add_box","name":"x","scale":[1,0,1]}]"#),
+        ("name_taken", r#"[{"op":"add_box","name":"a"}]"#),
+        ("bad_name", r#"[{"op":"add_box","name":""}]"#),
+        ("bad_name", r##"[{"op":"add_box","name":"#1.1"}]"##),
+        ("bad_name", r#"[{"op":"add_box","name":" x"}]"#),
+        ("bad_name", r#"[{"op":"add_box","name":"a\nb"}]"#),
+        ("not_found", r#"[{"op":"add_box","name":"x","parent":"nope"}]"#),
+        ("out_of_range", r#"[{"op":"add_cylinder","name":"x","sides":2}]"#),
+        ("wrong_type", r#"[{"op":"add_cylinder","name":"x","sides":4.5}]"#),
+        ("out_of_range", r#"[{"op":"add_cylinder","name":"x","sides":1e30}]"#),
+        ("out_of_range", r#"[{"op":"add_cylinder","name":"x","sides":-5}]"#),
+        ("missing_param", r#"[{"op":"transform","target":"a"}]"#),
+        ("parent_cycle", r#"[{"op":"transform","target":"a","parent":"b"}]"#),
+        ("parent_cycle", r#"[{"op":"transform","target":"a","parent":"a"}]"#),
+        ("not_found", r#"[{"op":"transform","target":"A","location_m":[0,0,0]}]"#),
+        ("stale_handle", r##"[{"op":"delete","target":"#0.2"}]"##),
+        ("stale_handle", r##"[{"op":"delete","target":"#99.1"}]"##),
+        ("bad_name", r##"[{"op":"delete","target":"#x"}]"##),
+        ("bad_name", r##"[{"op":"delete","target":"#99999999999.1"}]"##),
+        ("has_children", r#"[{"op":"delete","target":"a"}]"#),
+        ("bad_choice", r#"[{"op":"delete","target":"a","children":"remove"}]"#),
+        ("bad_selector", r#"[{"op":"extrude","target":"a","faces":"lid","distance_m":1}]"#),
+        ("bad_selector", r#"[{"op":"extrude","target":"a","faces":"top &","distance_m":1}]"#),
+        ("bad_selector", r#"[{"op":"extrude","target":"a","faces":"normal:+w","distance_m":1}]"#),
+        ("nothing_selected", r#"[{"op":"extrude","target":"a","faces":"top & bottom","distance_m":1}]"#),
+        ("unsupported", r#"[{"op":"extrude","target":"a","faces":"top","distance_m":-1}]"#),
+        ("out_of_range", r#"[{"op":"extrude","target":"a","faces":"top","distance_m":0}]"#),
+        ("no_direction", r#"[{"op":"extrude","target":"c","faces":"side","distance_m":1}]"#),
+        ("unsupported", r#"[{"op":"add_cylinder","name":"p","sides":5},{"op":"extrude","target":"p","faces":"side & !normal:-y","distance_m":1}]"#),
+        ("bad_name", r#"[{"op":"extrude","target":"a","faces":"top","distance_m":1,"tag":"My Tag"}]"#),
+        ("out_of_range", r#"[{"op":"radial_array","target":"a","count":1}]"#),
+        ("out_of_range", r#"[{"op":"radial_array","target":"a","count":3,"angle_deg":0}]"#),
+        ("bad_name", r#"[{"op":"export_glb","file":"../x.glb"}]"#),
+        ("bad_name", r#"[{"op":"export_glb","file":"x"}]"#),
+        ("bad_name", r#"[{"op":"export_glb","file":"NUL.glb"}]"#),
+        ("bad_name", r#"[{"op":"export_glb","file":"com1.glb"}]"#),
+        ("wrong_type", r#"[{"op":"export_glb","file":"x.glb","overwrite":"yes"}]"#),
+        ("unsupported", r#"[{"op":"export_glb","file":"x.glb"},{"op":"add_box","name":"x"}]"#),
+        ("out_of_range", r#"[{"op":"transform","target":"a","scale":[10000,10000,10000]},{"op":"transform","target":"b","scale":[10000,1,1],"location_m":[90000,0,0]},{"op":"add_box","name":"d","parent":"b","scale":[10000,1,1],"location_m":[90000,0,0]}]"#),
+        // The first two operations are fine, so this checks that they are taken back.
+        ("not_found", r#"[{"op":"add_box","name":"x"},{"op":"delete","target":"c"},{"op":"delete","target":"y"}]"#),
+    ]
+    for c in cases {
+        let got = go(mut e, c.1)
+        assert "${c.1} ${c.0}" == "${c.1} $got"
+        assert e.world.scene.hash == hash && e.world.scene.next_handle() == next && e.world.store.bytes == bytes
+        assert e.revision() == 1
+    }
+    assert sound(e)
+}
+
+test "a deleted object's handle never comes back to life for another object" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a"}]"#) == "ok"
+    let h = e.world.scene.handle(0)
+    assert go(mut e, r#"[{"op":"delete","target":"a"},{"op":"add_box","name":"b"}]"#) == "ok"
+    assert e.world.scene.resolve(h) == .None && e.world.scene.by_name("b") == .Some(0)
+    let b = e.world.scene.handle(0)
+    // Going back brings a and its handle back, and b's handle must now be the stale one.
+    assert go_undo(mut e, 1) == "ok"
+    assert e.world.scene.resolve(h) == .Some(0) && e.world.scene.resolve(b) == .None
+    assert go(mut e, r#"[{"op":"delete","target":"a"},{"op":"add_box","name":"c"}]"#) == "ok"
+    let c = e.world.scene.handle(0)
+    assert c.gen == 3 && e.world.scene.resolve(h) == .None && e.world.scene.resolve(b) == .None
+    assert go_undo(mut e, 2) == "ok"
+    assert e.world.scene.resolve(b) == .Some(0) && e.world.scene.resolve(c) == .None
+    assert sound(e)
+}
+
+test "undo handles names that moved between objects" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"x"},{"op":"add_box","name":"y"}]"#) == "ok"
+    let h1 = e.world.scene.hash
+    assert go(mut e, r#"[{"op":"delete","target":"x"},{"op":"delete","target":"y"},{"op":"add_box","name":"y"},{"op":"add_box","name":"x"}]"#) == "ok"
+    assert e.world.scene.by_name("y") == .Some(0)
+    assert go_undo(mut e, 1) == "ok"
+    assert e.world.scene.hash == h1 && e.world.scene.by_name("x") == .Some(0) && sound(e)
+}
+
+test "extruding a shared mesh changes one object or all, as asked" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a","location_m":[5,0,0]},{"op":"radial_array","target":"a","count":4}]"#) == "ok"
+    assert e.world.store.meshes.len() == 1
+    assert go(mut e, r#"[{"op":"extrude","target":"a","faces":"top","distance_m":1}]"#) == "ok"
+    assert e.world.scene.obj(0).mesh == 1 && e.world.scene.obj(1).mesh == 0
+    assert go(mut e, r#"[{"op":"extrude","target":"a.001","faces":"top","distance_m":1,"apply_to":"all_sharing"}]"#) == "ok"
+    assert e.world.scene.obj(0).mesh == 1 && e.world.scene.obj(1).mesh == 2 && e.world.scene.obj(3).mesh == 2
+    assert sound(e)
+}
+
+test "a radial array lands where it should" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a","location_m":[5,1,0]},{"op":"radial_array","target":"a","count":4,"center_m":[1,1,0]},{"op":"add_box","name":"b","location_m":[2,0,0]},{"op":"radial_array","target":"b","count":3,"angle_deg":90,"axis":"y"}]"#) == "ok"
+    let s = e.world.scene
+    assert s.obj(1).loc.sub(v3(1.0, 5.0, 0.0)).within(1e-12) && s.obj(2).loc.sub(v3(-3.0, 1.0, 0.0)).within(1e-12)
+    assert s.obj(6).name == "b.002" && s.obj(6).loc.sub(v3(0.0, 0.0, -2.0)).within(1e-12)
+}
+
+test "children follow their parent and only they are worked out again" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a"},{"op":"add_box","name":"b","parent":"a","location_m":[1,0,0]},{"op":"add_box","name":"c","parent":"b","location_m":[1,0,0]},{"op":"add_box","name":"d"}]"#) == "ok"
+    let s = try { e.stage(json(r#"[{"op":"transform","target":"a","rotation_deg":[0,0,90]}]"#))? } catch { Fault { .. } => { assert false; return } }
+    assert s.evaluated == 3
+    e.commit(move s, "")
+    assert e.world.scene.derived[2].world.t.sub(v3(0.0, 2.0, 0.0)).within(1e-12) && sound(e)
+}

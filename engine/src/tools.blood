@@ -1,0 +1,113 @@
+/// The six tools an agent sees, described with the same types as the operations.
+namespace bb
+
+@derive(Copy, Eq)
+pub enum Tool { FindOps, DescribeOp, Run, Query, Check, History }
+
+pub struct ToolDef {
+    pub kind: Tool
+    pub name: str
+    pub text: str
+    pub read_only: bool
+    pub example: str
+    pub params: Vec<ParamDef>
+}
+
+pub const INSTRUCTIONS: str = "BloodyBlender: a 3D scene edited by running lists of operations. Units are metres and degrees, Z is up, front is -Y. Start with query to see the scene, find_ops to see what can be done, and describe_op before using an operation for the first time. run applies a list of operations completely or not at all, and every successful change is saved at once and can be undone with history. Name objects well: names and face tags are how you refer to things later. Errors say which parameter was wrong and what is allowed. There are no images yet: use query and check to see the result. Not available yet: repeats and variables inside run, materials, UVs, modifiers and booleans."
+
+pub fn tools() -> Vec<ToolDef> {
+    let last = MAX_OPS * 1000
+    [
+        ToolDef {
+            kind: .FindOps
+            name: "find_ops"
+            text: "Find operations by what they do. Leave query out to list them all."
+            read_only: true
+            example: r#"{"query":"copy in a circle"}"#
+            params: [ParamDef { name: "query", ty: .Text { max: 200 }, default: r#""""#, doc: "A few words." }]
+        }
+        ToolDef {
+            kind: .DescribeOp
+            name: "describe_op"
+            text: "The exact parameters, limits, defaults and an example of one or more operations."
+            read_only: true
+            example: r#"{"ops":["add_box","extrude"]}"#
+            params: [ParamDef { name: "ops", ty: .OpNames, required: true, doc: "Names of operations." }]
+        }
+        ToolDef {
+            kind: .Run
+            name: "run"
+            text: "Run operations in order as one step: either all of them take effect or none does. The reply lists what was created, changed and deleted. Later operations can use objects made by earlier ones, by name."
+            read_only: false
+            example: r#"{"ops":[{"op":"add_box","name":"crate"},{"op":"extrude","target":"crate","faces":"top","distance_m":0.2}]}"#
+            params: [
+                ParamDef { name: "ops", ty: .Ops, required: true, doc: "Operations, each with its name in op and its parameters beside it. See describe_op." }
+                ParamDef { name: "dry_run", ty: .Flag, default: "false", doc: "Show what would happen, including errors, without doing it." }
+                ParamDef { name: "if_revision", ty: .Int { min: 0, max: last }, doc: "Refuse if the scene is no longer at this revision." }
+                ParamDef { name: "label", ty: .Text { max: 200 }, default: r#""""#, doc: "A few words for the history list." }
+            ]
+        }
+        ToolDef {
+            kind: .Query
+            name: "query"
+            text: "Look at the scene: a summary, a list of objects, or one object in detail."
+            read_only: true
+            example: r#"{"what":"object","target":"crate"}"#
+            params: [
+                ParamDef { name: "what", ty: .Choice { options: ["summary", "list", "object"] }, default: r#""summary""#, doc: "summary, list (all objects), or object (needs target)." }
+                ParamDef { name: "target", ty: .Target, doc: "For object: which one." }
+                ParamDef { name: "name_contains", ty: .Text { max: 63 }, default: r#""""#, doc: "For list: only objects with this in their name." }
+                ParamDef { name: "offset", ty: .Int { min: 0, max: MAX_OBJECTS }, default: "0", doc: "For list: how many to skip." }
+                ParamDef { name: "limit", ty: .Int { min: 1, max: 200 }, default: "50", doc: "For list: how many to return." }
+            ]
+        }
+        ToolDef {
+            kind: .Check
+            name: "check"
+            text: "Check meshes for open or non-manifold edges, flipped faces, degenerate faces and doubled vertices. Says what it did not check."
+            read_only: true
+            example: r#"{"target":"crate"}"#
+            params: [ParamDef { name: "target", ty: .Target, doc: "One object, also reporting its measurements. Leave out to check all." }]
+        }
+        ToolDef {
+            kind: .History
+            name: "history"
+            text: "List revisions, undo to one, or compare two. Undo adds a new revision with the old content, so nothing is lost and it can itself be undone."
+            read_only: false
+            example: r#"{"action":"undo","revision":3}"#
+            params: [
+                ParamDef { name: "action", ty: .Choice { options: ["list", "undo", "compare"] }, default: r#""list""#, doc: "What to do." }
+                ParamDef { name: "revision", ty: .Int { min: 0, max: last }, doc: "For undo: the revision to return to. For compare: the older one." }
+                ParamDef { name: "to_revision", ty: .Int { min: 0, max: last }, doc: "For compare: the newer one; the current one if left out." }
+                ParamDef { name: "dry_run", ty: .Flag, default: "false", doc: "For undo: show what would change without doing it." }
+                ParamDef { name: "if_revision", ty: .Int { min: 0, max: last }, doc: "For undo: refuse if the scene is no longer at this revision." }
+                ParamDef { name: "limit", ty: .Int { min: 1, max: 200 }, default: "20", doc: "For list: how many, newest first." }
+            ]
+        }
+    ]
+}
+
+/// The reply to `tools/list`.
+pub fn tool_list() -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for t in tools() {
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", "${t.text} Example: ${t.example}")
+        w.key("inputSchema")
+        write_params(t.params, "", mut w)
+        w.key("annotations")
+        w.begin_object()
+        w.field_bool("readOnlyHint", t.read_only)
+        w.field_bool("destructiveHint", false)
+        w.field_bool("openWorldHint", false)
+        w.end_object()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}

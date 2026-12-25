@@ -1,0 +1,41 @@
+namespace bb
+
+priv fn line(json: str) -> str { "${json.len()} ${hex8(std.hash.crc32c(std.bytes.of_str(json)))} $json\n" }
+
+priv fn hex8(x: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(x.to_u64(), 8, .Lower)
+    b.to_str_ascii() ?? ""
+}
+
+/// Reads a journal: how many records are sound and how far they reach, or -1 if it is refused.
+priv fn read(b: [u8]) -> (i64, u64) {
+    try {
+        let (records, end) = split_journal(b)?
+        (records.len().to_i64(), end)
+    } catch { Fault { .. } => (-1, 0) }
+}
+
+test "a journal cut or changed at any byte is never misread" {
+    let parts: Vec<str> = [line("{\"bloody_journal\":1}"), line("{\"a\":1}"), line("{}"), line("{\"text\":\"100 deadbeef {}\"}")]
+    let whole = std.text.join(parts, "")
+    let ends: Vec<u64> = [0]
+    for p in parts { ends.push(ends[ends.len() - 1] + p.len()) }
+    let b = std.bytes.of_str(whole).clone()
+    assert read(b) == (4, b.len())
+    // Cut anywhere: every record that was finished is still there, and nothing else.
+    for n in 0..b.len() {
+        let full: u64 = 0
+        while full + 1 < ends.len() && ends[full + 1] <= n { full += 1 }
+        assert read(b[..n]) == (full.to_i64(), ends[full])
+    }
+    // Any single changed bit is refused, except in the very last newline, which makes the line unfinished.
+    for i in 0..b.len() {
+        for bit in 0u8..8u8 {
+            let c = b.clone()
+            c[i] = c[i] ^ (1u8 << bit)
+            let got = read(c)
+            if i + 1 == b.len() { assert got == (3, ends[3]) } else { assert got.0 == -1 }
+        }
+    }
+}

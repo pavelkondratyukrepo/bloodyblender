@@ -1,0 +1,132 @@
+/// The one error type the agent sees. Every field answers a question: what kind, where, what was
+/// given, what is allowed.
+namespace bb
+
+@derive(Copy, Eq)
+pub enum Code {
+    BadRequest
+    UnknownOp
+    UnknownParam
+    MissingParam
+    WrongType
+    OutOfRange
+    BadChoice
+    BadName
+    NameTaken
+    NotFound
+    StaleHandle
+    BadSelector
+    NothingSelected
+    NoDirection
+    ParentCycle
+    HasChildren
+    Unsupported
+    CheckFailed
+    LimitReached
+    RevisionConflict
+    BadRevision
+    FileExists
+    PrecisionLoss
+    WriteFailed
+    EngineStopped
+    Internal
+}
+
+pub fn Code.text(c: Code) -> str {
+    match c {
+        .BadRequest => "bad_request"
+        .UnknownOp => "unknown_op"
+        .UnknownParam => "unknown_param"
+        .MissingParam => "missing_param"
+        .WrongType => "wrong_type"
+        .OutOfRange => "out_of_range"
+        .BadChoice => "bad_choice"
+        .BadName => "bad_name"
+        .NameTaken => "name_taken"
+        .NotFound => "not_found"
+        .StaleHandle => "stale_handle"
+        .BadSelector => "bad_selector"
+        .NothingSelected => "nothing_selected"
+        .NoDirection => "no_direction"
+        .ParentCycle => "parent_cycle"
+        .HasChildren => "has_children"
+        .Unsupported => "unsupported"
+        .CheckFailed => "check_failed"
+        .LimitReached => "limit_reached"
+        .RevisionConflict => "revision_conflict"
+        .BadRevision => "bad_revision"
+        .FileExists => "file_exists"
+        .PrecisionLoss => "precision_loss"
+        .WriteFailed => "write_failed"
+        .EngineStopped => "engine_stopped"
+        .Internal => "internal"
+    }
+}
+
+pub struct Fault {
+    pub code: Code
+    pub message: str
+    /// Which parameter was wrong, such as `size_m[1]`.
+    pub param: str = ""
+    pub given: str = ""
+    pub allowed: str = ""
+    pub hint: str = ""
+    /// Which operation of the run, counted from 0.
+    pub op_index: Option<u64> = .None
+    pub op_name: str = ""
+}
+
+pub fn fault(code: Code, message: str) -> Fault { Fault { code, message: message.clone() } }
+
+/// At most 80 bytes of a value from outside, so an error never echoes a huge input.
+pub fn clip(s: str) -> str {
+    if s.len() <= 80 { return s.clone() }
+    let part: view str = s[..s.floor_char_boundary(77)]
+    "$part..."
+}
+
+pub fn Fault.write(e: Fault, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("code", e.code.text())
+    w.field_str("message", e.message)
+    if e.op_index is .Some(i) { w.field_u64("op_index", i) }
+    if !e.op_name.is_empty() { w.field_str("op", e.op_name) }
+    if !e.param.is_empty() { w.field_str("param", e.param) }
+    if !e.given.is_empty() { w.field_str("given", e.given) }
+    if !e.allowed.is_empty() { w.field_str("allowed", e.allowed) }
+    if !e.hint.is_empty() { w.field_str("hint", e.hint) }
+    w.end_object()
+}
+
+/// Edit distance, for "did you mean".
+priv fn distance(a: str, b: str) -> u64 {
+    let x = std.bytes.of_str(a)
+    let y = std.bytes.of_str(b)
+    let row: Vec<u64> = Vec.from_fn(y.len() + 1) { i => i }
+    for i in 0..x.len() {
+        let diag = row[0]
+        row[0] = i + 1
+        for j in 0..y.len() {
+            let sub = diag + (if x[i] == y[j] { 0u64 } else { 1u64 })
+            diag = row[j + 1]
+            row[j + 1] = std.num.min(sub, std.num.min(row[j], diag) + 1)
+        }
+    }
+    row[y.len()]
+}
+
+/// The closest of `options` if it is close enough to be a typo, as "did you mean 'x'?".
+pub fn did_you_mean(given: str, options: Vec<str>) -> str {
+    if given.len() > 64 { return "" }
+    let best: str = ""
+    let score: u64 = 1 + given.len() / 3
+    for o in options {
+        if o.len() > 64 { continue }
+        let n = distance(given, o)
+        if n <= score && (best.is_empty() || n < score) {
+            score = n
+            best = o.clone()
+        }
+    }
+    if best.is_empty() { "" } else { "did you mean '$best'?" }
+}

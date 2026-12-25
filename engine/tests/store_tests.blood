@@ -1,0 +1,41 @@
+namespace bb
+
+test "a stored mesh comes back exactly" {
+    let s = Store.new()
+    let d = make_uv_sphere(1.0, 40, 30)
+    let id = s.put(d, .None)
+    let back = s.load(id)
+    assert back.pos.len() == d.pos.len() && std.slice.eq(back.pos.view_of(), d.pos.view_of())
+    assert std.slice.eq(back.corner.view_of(), d.corner.view_of())
+    assert std.slice.eq(back.start.view_of(), d.start.view_of()) && std.slice.eq(back.tags.view_of(), d.tags.view_of())
+    assert back.tag_names[0] == "surface"
+}
+
+test "equal meshes have equal fingerprints and any change shows" {
+    let s = Store.new()
+    let d = make_uv_sphere(1.0, 40, 30)
+    let a = s.put(d, .None)
+    let b = s.put(d, .Some(a))
+    let same = s.meshes[a.to_u64()].fp == s.meshes[b.to_u64()].fp
+    assert same
+    d.pos[2000] = d.pos[2000] + 1e-15
+    let c = s.put(d, .Some(a))
+    assert s.meshes[c.to_u64()].fp != s.meshes[a.to_u64()].fp
+    d.tag_names[0] = "other"
+    let e = s.put(d, .Some(c))
+    assert s.meshes[e.to_u64()].fp != s.meshes[c.to_u64()].fp
+}
+
+test "an edit shares every block it did not touch, and rollback forgets it" {
+    let s = Store.new()
+    let d = make_uv_sphere(1.0, 100, 101)
+    let a = s.put(d, .None)
+    let m = s.mark()
+    let nf = s.f.len()
+    d.pos[4000] = 9.0
+    s.put(d, .Some(a))
+    assert s.f.len() == nf + 1
+    assert s.meshes[1].attrs[1].blocks[0] == s.meshes[0].attrs[1].blocks[0]
+    s.rollback(m)
+    assert s.f.len() == nf && s.meshes.len() == 1
+}

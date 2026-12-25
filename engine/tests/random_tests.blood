@@ -1,0 +1,168 @@
+/// Random create, edit, delete and undo runs against a simple model of which handles are alive.
+/// The pattern follows Sculta v0.5.0 (9e02c2a), `fuzz_250_mcp_session_state_machine_invariants`;
+/// the code is our own.
+namespace bb
+
+struct Dice { s: u64 }
+
+@overflow(wrap)
+priv fn roll(mut d: Dice, n: u64) -> u64 {
+    d.s = d.s ^ (d.s << 13)
+    d.s = d.s ^ (d.s >> 7)
+    d.s = d.s ^ (d.s << 17)
+    (d.s >> 11) % n
+}
+
+priv fn some_object(mut d: Dice, e: Engine) -> str {
+    let live: Vec<u32> = []
+    for k in 0..e.world.scene.used.len() { if e.world.scene.used[k] { live.push(k.to_u32()) } }
+    if live.is_empty() { return "nobody" }
+    let i = live[roll(mut d, live.len())]
+    if roll(mut d, 2) == 0 { e.world.scene.handle(i).text() } else { e.world.scene.obj(i).name.clone() }
+}
+
+priv fn coord(mut d: Dice) -> str {
+    let a = roll(mut d, 200)
+    let b = roll(mut d, 200)
+    let c = roll(mut d, 200)
+    "[${a.to_f64() * 0.1 - 10.0},${b.to_f64() * 0.1 - 10.0},${c.to_f64() * 0.1 - 10.0}]"
+}
+
+priv fn random_op(mut d: Dice, e: Engine, mut names: u64) -> str {
+    let kind = roll(mut d, 14)
+    let who = some_object(mut d, e)
+    let other = some_object(mut d, e)
+    let at = coord(mut d)
+    let n = roll(mut d, 6)
+    names += 1
+    if kind < 2 { "{\"op\":\"add_box\",\"name\":\"n$names\",\"location_m\":$at}" }
+    else if kind == 2 { "{\"op\":\"add_cylinder\",\"name\":\"n$names\",\"sides\":${n + 3},\"parent\":\"$who\",\"location_m\":$at}" }
+    else if kind == 3 { "{\"op\":\"add_uv_sphere\",\"name\":\"n$names\",\"segments\":${n + 3},\"rings\":${n + 3},\"rotation_deg\":$at}" }
+    else if kind < 6 { "{\"op\":\"transform\",\"target\":\"$who\",\"location_m\":$at,\"scale\":[1,-2,${n.to_f64() * 0.5}]}" }
+    else if kind == 6 { "{\"op\":\"transform\",\"target\":\"$who\",\"parent\":\"$other\"}" }
+    else if kind == 7 { "{\"op\":\"transform\",\"target\":\"$who\",\"parent\":null}" }
+    else if kind < 10 { "{\"op\":\"extrude\",\"target\":\"$who\",\"faces\":\"top | normal:+x\",\"distance_m\":${(n + 1).to_f64() * 0.25}}" }
+    else if kind == 10 { "{\"op\":\"radial_array\",\"target\":\"$who\",\"count\":${n + 1}}" }
+    else if kind == 11 { "{\"op\":\"delete\",\"target\":\"$who\"}" }
+    else if kind == 12 { "{\"op\":\"delete\",\"target\":\"$who\",\"children\":\"delete\"}" }
+    else { "{\"op\":\"add_box\",\"name\":\"n${names / 2}\"}" }
+}
+
+priv fn live_handles(e: Engine) -> Vec<Handle> {
+    let out: Vec<Handle> = []
+    for k in 0..e.world.scene.used.len() { if e.world.scene.used[k] { out.push(e.world.scene.handle(k.to_u32())) } }
+    out
+}
+
+/// One long random session. Returns (commits, refusals, undos).
+priv fn session(seed: u64, steps: u64) -> (u64, u64, u64) {
+    let d = Dice { s: seed * 7919 + 88172645463325252 }
+    let e = Engine.new()
+    let hashes: Vec<Fp> = [Fp {}]
+    let alive: Vec<Vec<Handle>> = [[]]
+    let every: Vec<Handle> = []
+    // What a journal would hold: the text of each committed run, or the target of an undo.
+    let log: Vec<(str, u64)> = []
+    let names: u64 = 0
+    let refused: u64 = 0
+    let undos: u64 = 0
+    for step in 0..steps {
+        let rev = e.revision()
+        let hash = e.world.scene.hash
+        let next = e.world.scene.next_handle()
+        let bytes = e.world.store.bytes
+        let undo = roll(mut d, 8) == 0
+        let to = roll(mut d, rev + 1)
+        let text: str = ""
+        if !undo {
+            let parts: Vec<str> = []
+            for _ in 0..(1 + roll(mut d, 3)) { parts.push(random_op(mut d, e, mut names)) }
+            text = "[${std.text.join(parts, ",")}]"
+        }
+        let result = if undo { try e.stage_undo(to) } else { try e.stage(std.json.Value.parse(text) ?? std.json.Value.Null) }
+        let keep = roll(mut d, 5) != 0
+        let committed = false
+        match move result {
+            .Ok(s) => {
+                // The store never grows by an undo.
+                if undo { assert s.stored_bytes == 0 }
+                if keep {
+                    committed = true
+                    e.commit(move s, "")
+                } else {
+                    e.abort()
+                }
+            }
+            .Err(f) => {
+                assert !undo
+                assert f.code != .Internal
+                refused += 1
+            }
+        }
+        if committed && e.revision() > rev {
+            log.push((text, to))
+            hashes.push(e.world.scene.hash)
+            alive.push(live_handles(e))
+            if !undo {
+                // A new object never gets a handle that any earlier object had.
+                for h in alive[rev + 1] { if !alive[rev].contains(h) { assert !every.contains(h) } }
+            }
+            if undo {
+                undos += 1
+                assert e.world.scene.hash == hashes[to]
+            }
+        }
+        if !committed {
+            // A failed or previewed run leaves nothing behind, not even a used-up handle.
+            assert e.revision() == rev && e.world.scene.hash == hash && e.world.scene.next_handle() == next && e.world.store.bytes == bytes
+        }
+        if step % 5 == 0 || step + 1 == steps {
+            let why = e.world.scene.audit(e.world.store) ?? ""
+            assert why == ""
+        }
+        // Every handle ever given out resolves exactly when the model says it is alive.
+        let now = alive[e.revision()]
+        for h in now { if !every.contains(h) { every.push(h) } }
+        for h in every { assert e.world.scene.resolve(h).is_some() == now.contains(h) }
+    }
+    // Replaying only what was committed gives the same scene at every revision, handles included.
+    let again = Engine.new()
+    for i in 0..log.len() {
+        let entry = log[i]
+        if entry.0.is_empty() {
+            let s = again.stage_undo(entry.1) catch { Fault { .. } => { assert false; return (0, 0, 0) } }
+            again.commit(move s, "")
+        } else {
+            let s = again.stage(std.json.Value.parse(entry.0) ?? std.json.Value.Null) catch { Fault { .. } => { assert false; return (0, 0, 0) } }
+            again.commit(move s, "")
+        }
+        assert again.world.scene.hash == hashes[i + 1]
+    }
+    // Comparing two revisions agrees with walking there.
+    let last = e.revision()
+    assert e.compare(0, last).len() == e.world.scene.count
+    assert e.compare(last, 0).len() == e.world.scene.count
+    (log.len(), refused, undos)
+}
+
+test "deleting and undoing a long chain restores every link" {
+    let e = Engine.new()
+    let parts: Vec<str> = []
+    for i in 0..5000 {
+        parts.push(if i == 0 { "{\"op\":\"add_box\",\"name\":\"c0\"}" } else { "{\"op\":\"add_box\",\"name\":\"c$i\",\"parent\":\"c${i - 1}\",\"location_m\":[0,0,1]}" })
+    }
+    let s = e.stage(std.json.Value.parse("[${std.text.join(parts, ",")}]")?)?
+    e.commit(move s, "")
+    let hash = e.world.scene.hash
+    s = e.stage(std.json.Value.parse(r#"[{"op":"delete","target":"c0","children":"delete"}]"#)?)?
+    e.commit(move s, "")
+    s = e.stage_undo(1)?
+    assert s.evaluated == 5000 && e.world.scene.hash == hash
+    assert e.world.scene.derived[4999].world.t == v3(0.0, 0.0, 4999.0)
+    assert e.world.scene.audit(e.world.store).is_none()
+}
+
+test "random sessions keep every rule" (seed: u64) {
+    let (commits, refused, undos) = session(seed, 120)
+    assert commits > 20 && refused > 5 && undos > 0
+}

@@ -1,0 +1,236 @@
+/// Revisions and transactions. A run is staged on the live scene, checked, and then either committed
+/// as a new revision or taken back. Undo stages the old state of the objects that changed since, so it
+/// costs what changed, and commits it as a new revision: history is only ever added to.
+namespace bb
+
+/// One slot that differs between two revisions.
+pub struct Change { pub slot: u32, pub before: Option<Object>, pub after: Option<Object> }
+
+pub struct Revision {
+    pub label: str
+    pub ops: u64
+    /// Set when this revision is a return to an earlier one.
+    pub undo_to: Option<u64>
+    pub hash: Fp
+    pub changes: Vec<Change>
+}
+
+/// The result of staging a run, still waiting for `commit` or `abort`.
+pub struct Staged {
+    pub changes: Vec<Change>
+    pub ops: u64
+    pub undo_to: Option<u64>
+    /// Objects whose world transform and bounds were worked out again.
+    pub evaluated: u64
+    pub stored_bytes: u64
+    pub warnings: Vec<str>
+}
+
+pub struct Engine {
+    pub world: World
+    pub ops: Vec<OpDef>
+    /// Index = revision number. Revision 0 is the empty scene.
+    pub revs: Vec<Revision>
+    /// What happened when the engine last stopped unexpectedly; shown in the summary until the next change.
+    pub notice: str
+}
+
+/// Nothing may end up further than this from the scene's origin.
+pub const MAX_WORLD: f64 = 1e9
+pub const MAX_OPS: u64 = 10_000
+
+pub fn Engine.new() -> Engine {
+    let first = Revision { label: "empty scene", ops: 0, undo_to: .None, hash: Fp {}, changes: [] }
+    Engine { world: World.new(), ops: registry(), revs: [move first], notice: "" }
+}
+
+pub fn Engine.revision(e: Engine) -> u64 { e.revs.len() - 1 }
+
+priv fn differs(a: Option<Object>, b: Option<Object>) -> bool {
+    match a {
+        .None => b.is_some()
+        .Some(x) => match b {
+            .None => true
+            .Some(y) => !(x.name == y.name && x.gen == y.gen && x.mesh == y.mesh && x.loc == y.loc && x.rot == y.rot && x.scale == y.scale && x.parent == y.parent && x.strict == y.strict)
+        }
+    }
+}
+
+/// What this run changed, leaving out slots that ended up as they began.
+priv fn collect(w: World) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for t in w.touches() {
+        let after: Option<Object> = match w.scene.at(t.slot) {
+            .Some(o) => .Some(o.to_owned())
+            .None => .None
+        }
+        if differs(t.object, after) { out.push(Change { slot: t.slot, before: t.object.clone(), after: move after }) }
+    }
+    out.sort_by { a, b => a.slot.cmp(b.slot) }
+    out
+}
+
+/// The checks every commit must pass: each new or edited object is sound and in reach.
+priv fn check_changes(mut w: World, changes: Vec<Change>) fails { Fault } {
+    for c in changes {
+        let .Some(o) = c.after else { continue }
+        let same = match c.before {
+            .Some(b) => b.mesh == o.mesh && b.strict == o.strict
+            .None => false
+        }
+        if same { continue }
+        let r = w.report(o.mesh)
+        let faults = r.faults(o.strict)
+        if !faults.is_empty() {
+            fail Fault { code: .CheckFailed, message: "'${o.name}' would not be a sound solid: ${std.text.join(faults, "; ")}", hint: "nothing was changed" }
+        }
+    }
+    for k in 0..w.scene.used.len() {
+        if !w.scene.used[k] { continue }
+        let d = w.scene.derived[k]
+        if !d.min.within(MAX_WORLD) || !d.max.within(MAX_WORLD) {
+            fail Fault { code: .OutOfRange, message: "'${w.scene.obj(k.to_u32()).name}' would reach further than $MAX_WORLD m from the origin", hint: "check the scale and location of its parents" }
+        }
+    }
+}
+
+priv fn Engine.finish_stage(mut e: Engine, ops: u64, undo_to: Option<u64>, before: u64) -> Staged fails { Fault } {
+    let changes = collect(e.world)
+    let evaluated = e.world.scene.evaluate(e.world.store)
+    check_changes(mut e.world, changes)?
+    let stored = e.world.store.bytes - before
+    Staged { changes: move changes, ops, undo_to, evaluated, stored_bytes: stored, warnings: e.world.warnings.clone() }
+}
+
+/// Starts a run and returns how many operations it has. Then call `step` for each, and `finish`.
+/// These are separate so that the caller can record which operation is about to run. When `step` or
+/// `finish` fails, the scene is already back as it was.
+pub fn Engine.start(mut e: Engine, ops: std.json.Value) -> u64 fails { Fault } {
+    let n = if ops.is_array() { ops.len() } else { 0u64 }
+    if n == 0 || n > MAX_OPS {
+        fail Fault { code: .BadRequest, message: "ops must be a list of 1 to $MAX_OPS operations", param: "ops", given: show_json(ops) }
+    }
+    e.world.begin()
+    n
+}
+
+pub fn Engine.step(mut e: Engine, ops: std.json.Value, i: u64) fails { Fault } {
+    let name: str = ""
+    try {
+        let .Some(v) = ops.at_view(i) else { fail fault(.Internal, "no operation $i") }
+        name = op_name(e.ops, v)?
+        if e.world.file.is_some() {
+            fail Fault { code: .Unsupported, message: "export_glb must be the last operation of a run", hint: "move it to the end, or use a second run" }
+        }
+        let def = e.ops[find_op(e.ops, name) ?? 0].clone()
+        let a = parse_args(def.name, def.params, true, def.example, v, e.world.scene)?
+        e.world.apply(def, a)?
+    } catch {
+        Fault { code, message, param, given, allowed, hint, .. } => {
+            e.world.abort()
+            fail Fault { code, message, param, given, allowed, hint, op_index: .Some(i), op_name: name }
+        }
+    }
+}
+
+pub fn Engine.finish(mut e: Engine, ops: u64) -> Staged fails { Fault } {
+    let before = e.world.stored_before()
+    try { e.finish_stage(ops, .None, before)? } catch {
+        Fault { code, message, hint, .. } => {
+            e.world.abort()
+            fail Fault { code, message, hint }
+        }
+    }
+}
+
+/// The three steps in one go, for callers that need no record of progress.
+pub fn Engine.stage(mut e: Engine, ops: std.json.Value) -> Staged fails { Fault } {
+    let n = e.start(ops)?
+    for i in 0..n { e.step(ops, i)? }
+    e.finish(n)?
+}
+
+/// The operation an entry of `ops` names.
+priv fn op_name(defs: Vec<OpDef>, v: std.json.Value) -> str fails { Fault } {
+    let known = op_names(defs)
+    if !v.is_object() {
+        fail Fault { code: .WrongType, message: "each operation is an object with an 'op' field", param: "ops", given: show_json(v), allowed: "for example ${defs[0].example}" }
+    }
+    let .Some(f) = v.get_view("op") else {
+        fail Fault { code: .MissingParam, message: "the operation has no 'op' field", param: "op", allowed: std.text.join(known, ", ") }
+    }
+    let .Some(name) = f.as_str() else {
+        fail Fault { code: .WrongType, message: "'op' must be text", param: "op", given: show_json(f), allowed: std.text.join(known, ", ") }
+    }
+    if !known.contains(name) {
+        fail Fault { code: .UnknownOp, message: "there is no operation '${clip(name)}'", param: "op", given: clip(name), allowed: std.text.join(known, ", "), hint: did_you_mean(name, known) }
+    }
+    name
+}
+
+/// Fails unless `n` is a revision that exists.
+pub fn Engine.need_revision(e: Engine, n: u64, param: str) fails { Fault } {
+    if n > e.revision() {
+        fail Fault { code: .BadRevision, message: "there is no revision $n", param: param.clone(), given: "$n", allowed: "0 to ${e.revision()}" }
+    }
+}
+
+/// Stages a return to revision `to`. The scene hash must come out exactly as it was then.
+pub fn Engine.stage_undo(mut e: Engine, to: u64) -> Staged fails { Fault } {
+    e.need_revision(to, "revision")?
+    e.world.begin()
+    let before = e.world.stored_before()
+    let r = e.revision()
+    while r > to {
+        for c in e.revs[r].changes { e.world.set(c.slot, c.before.clone()) }
+        r -= 1
+    }
+    try {
+        let s = e.finish_stage(0, .Some(to), before)?
+        if e.world.scene.hash != e.revs[to].hash { fail fault(.Internal, "undo did not restore the same scene hash, so it was cancelled") }
+        s
+    } catch {
+        Fault { code, message, hint, .. } => {
+            e.world.abort()
+            fail Fault { code, message, hint }
+        }
+    }
+}
+
+/// Keeps what was staged as a new revision and returns its number. A run that changed nothing makes none.
+pub fn Engine.commit(mut e: Engine, move s: Staged, label: str) -> u64 {
+    if !s.changes.is_empty() {
+        e.revs.push(Revision { label: label.clone(), ops: s.ops, undo_to: s.undo_to, hash: e.world.scene.hash, changes: s.changes.clone() })
+        e.notice = ""
+    }
+    e.world.begin()
+    e.revision()
+}
+
+pub fn Engine.abort(mut e: Engine) { e.world.abort() }
+
+/// The difference between two revisions, as if going from `from` to `to`.
+pub fn Engine.compare(e: Engine, from: u64, to: u64) -> Vec<Change> {
+    let first = std.num.min(from, to)
+    let last = std.num.max(from, to)
+    let at: Map<u32, u64> = Map.new()
+    let out: Vec<Change> = []
+    for r in (first + 1)..=last {
+        for c in e.revs[r].changes {
+            if at.lookup(c.slot) is .Some(i) { out[i].after = c.after.clone() }
+            else {
+                at.insert(c.slot, out.len())
+                out.push(Change { slot: c.slot, before: c.before.clone(), after: c.after.clone() })
+            }
+        }
+    }
+    out.retain { c => differs(c.before, c.after) }
+    out.sort_by { a, b => a.slot.cmp(b.slot) }
+    if from > to {
+        for c in mut out {
+            let after = std.mem.take(mut c.after)
+            c.after = std.mem.replace(mut c.before, move after)
+        }
+    }
+    out
+}

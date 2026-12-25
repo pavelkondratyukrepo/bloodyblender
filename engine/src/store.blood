@@ -1,0 +1,285 @@
+/// The mesh store. A stored mesh never changes, and nothing is removed except by rolling back to a
+/// mark, so an integer id stays valid for as long as any revision can refer to it.
+namespace bb
+
+/// Elements per block. An edit stores again only the blocks whose contents differ.
+pub const BLOCK: u64 = 1024
+
+/// 128-bit content hash.
+@derive(Copy, Eq)
+pub struct Fp { pub a: u64 = 0, pub b: u64 = 0 }
+
+@derive(Copy, Eq)
+pub enum Domain { Vertex, Corner, Face }
+
+@derive(Copy, Eq)
+pub enum Kind { F64, U32 }
+
+/// One named array of a mesh, as a list of block ids.
+pub struct Attr {
+    pub name: str
+    pub domain: Domain
+    pub kind: Kind
+    /// Values per element: 3 for a position.
+    pub width: u64
+    pub count: u64
+    pub blocks: Vec<u32>
+}
+
+pub struct FBlock { pub data: Vec<f64>, pub fp: Fp }
+
+pub struct UBlock { pub data: Vec<u32>, pub fp: Fp }
+
+/// One stored mesh version.
+pub struct MeshVer {
+    pub attrs: Vec<Attr>
+    pub tag_names: Vec<str>
+    pub verts: u64
+    pub corners: u64
+    pub faces: u64
+    pub fp: Fp
+    /// Filled in the first time the mesh is checked. It cannot go stale, because the mesh cannot change.
+    pub report: Option<Report>
+}
+
+pub struct Store {
+    pub f: Vec<FBlock>
+    pub u: Vec<UBlock>
+    pub meshes: Vec<MeshVer>
+    /// Bytes held by blocks, block tables and mesh records.
+    pub bytes: u64
+}
+
+/// How much was stored at some moment; `Store.rollback` returns to it.
+@derive(Copy)
+pub struct Mark { priv f: u64, priv u: u64, priv m: u64, priv bytes: u64 }
+
+/// A mesh unpacked into flat arrays, which is what operations work on.
+pub struct MeshData {
+    /// x, y, z per vertex.
+    pub pos: Vec<f64>
+    /// Vertex index per face corner, face after face.
+    pub corner: Vec<u32>
+    /// First corner of each face.
+    pub start: Vec<u32>
+    /// One bit per entry of `tag_names`, per face.
+    pub tags: Vec<u32>
+    pub tag_names: Vec<str>
+}
+
+pub const MAX_TAGS: u64 = 32
+
+pub fn MeshData.empty() -> MeshData { MeshData { pos: [], corner: [], start: [], tags: [], tag_names: [] } }
+
+pub fn MeshData.verts(d: MeshData) -> u64 { d.pos.len() / 3 }
+
+pub fn MeshData.faces(d: MeshData) -> u64 { d.start.len() }
+
+pub fn MeshData.point(d: MeshData, v: u32) -> V3 {
+    let i = v.to_u64() * 3
+    v3(d.pos[i], d.pos[i + 1], d.pos[i + 2])
+}
+
+pub fn MeshData.first(d: MeshData, face: u64) -> u64 { d.start[face].to_u64() }
+
+/// One past the last corner of a face.
+pub fn MeshData.last(d: MeshData, face: u64) -> u64 {
+    if face + 1 < d.start.len() { d.start[face + 1].to_u64() } else { d.corner.len() }
+}
+
+pub fn MeshData.add_vert(mut d: MeshData, p: V3) -> u32 {
+    let id = d.verts().to_u32()
+    // Adding zero turns -0 into +0, so equal positions always have equal bits.
+    d.pos.push(p.x + 0.0)
+    d.pos.push(p.y + 0.0)
+    d.pos.push(p.z + 0.0)
+    id
+}
+
+pub fn MeshData.add_face(mut d: MeshData, verts: [u32], tags: u32) {
+    d.start.push(d.corner.len().to_u32())
+    for v in verts { d.corner.push(v) }
+    d.tags.push(tags)
+}
+
+/// The bit of a tag, adding the name if it is new. `.None` when all 32 are taken.
+pub fn MeshData.tag_bit(mut d: MeshData, name: str) -> Option<u32> {
+    for i in 0..d.tag_names.len() {
+        if d.tag_names[i] == name { return .Some(1u32 << i.to_u32()) }
+    }
+    if d.tag_names.len() >= MAX_TAGS { return .None }
+    d.tag_names.push(name.clone())
+    .Some(1u32 << (d.tag_names.len() - 1).to_u32())
+}
+
+pub fn Store.new() -> Store { Store { f: [], u: [], meshes: [], bytes: 0 } }
+
+pub fn Store.mark(s: Store) -> Mark { Mark { f: s.f.len(), u: s.u.len(), m: s.meshes.len(), bytes: s.bytes } }
+
+pub fn Store.rollback(mut s: Store, m: Mark) {
+    s.f.truncate(m.f)
+    s.u.truncate(m.u)
+    s.meshes.truncate(m.m)
+    s.bytes = m.bytes
+}
+
+pub fn fp_of(b: std.bytes.Bytes) -> Fp {
+    let h = std.hash.blake3(b)
+    let a: u64 = 0
+    let c: u64 = 0
+    for i in 0..8 {
+        a = (a << 8) | h[i].to_u64()
+        c = (c << 8) | h[i + 8].to_u64()
+    }
+    Fp { a, b: c }
+}
+
+pub fn put_fp(mut out: std.bytes.Bytes, fp: Fp) {
+    out.push_u64_le(fp.a)
+    out.push_u64_le(fp.b)
+}
+
+pub fn put_text(mut out: std.bytes.Bytes, s: str) {
+    out.push_u64_le(s.len())
+    out.push_str(s)
+}
+
+pub fn Fp.hex(fp: Fp) -> str {
+    let out: Vec<u8> = []
+    out.push_hex(fp.a, 16, .Lower)
+    out.push_hex(fp.b, 16, .Lower)
+    out.to_str() ?? ""
+}
+
+priv fn block_bytes(values: u64, size: u64) -> u64 { values * size + std.mem.size_of<FBlock>() }
+
+/// Splits `data` into blocks, reusing each block of `old` that sits at the same place with the same contents.
+priv fn put_f(mut s: Store, data: Vec<f64>, width: u64, old: Vec<u32>, mut buf: std.bytes.Bytes) -> Vec<u32> {
+    let step = BLOCK * width
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + step, data.len())
+        let part = data.view_of()[at..end]
+        let k = out.len()
+        if k < old.len() && std.slice.eq(s.f[old[k].to_u64()].data.view_of(), part) {
+            out.push(old[k])
+        } else {
+            buf.clear()
+            for x in part { buf.push_u64_le(x.to_bits()) }
+            s.f.push(FBlock { data: std.slice.to_vec(part), fp: fp_of(buf) })
+            s.bytes += block_bytes(end - at, 8)
+            out.push((s.f.len() - 1).to_u32())
+        }
+        at = end
+    }
+    out
+}
+
+priv fn put_u(mut s: Store, data: Vec<u32>, old: Vec<u32>, mut buf: std.bytes.Bytes) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + BLOCK, data.len())
+        let part = data.view_of()[at..end]
+        let k = out.len()
+        if k < old.len() && std.slice.eq(s.u[old[k].to_u64()].data.view_of(), part) {
+            out.push(old[k])
+        } else {
+            buf.clear()
+            for x in part { buf.push_u32_le(x) }
+            s.u.push(UBlock { data: std.slice.to_vec(part), fp: fp_of(buf) })
+            s.bytes += block_bytes(end - at, 4)
+            out.push((s.u.len() - 1).to_u32())
+        }
+        at = end
+    }
+    out
+}
+
+priv fn old_blocks(s: Store, parent: Option<u32>, name: str) -> Vec<u32> {
+    let .Some(p) = parent else { return [] }
+    for a in s.meshes[p.to_u64()].attrs {
+        if a.name == name { return a.blocks.clone() }
+    }
+    []
+}
+
+/// Stores a mesh and returns its id. Blocks it has in common with `parent` are shared, not copied.
+pub fn Store.put(mut s: Store, d: MeshData, parent: Option<u32>) -> u32 {
+    let buf = std.bytes.Bytes.new()
+    let o_pos = old_blocks(s, parent, "position")
+    let o_corner = old_blocks(s, parent, "corner_vertex")
+    let o_start = old_blocks(s, parent, "face_start")
+    let o_tags = old_blocks(s, parent, "face_tags")
+    let pos = put_f(mut s, d.pos, 3, o_pos, mut buf)
+    let corner = put_u(mut s, d.corner, o_corner, mut buf)
+    let start = put_u(mut s, d.start, o_start, mut buf)
+    let tags = put_u(mut s, d.tags, o_tags, mut buf)
+    let attrs: Vec<Attr> = []
+    attrs.push(Attr { name: "position", domain: .Vertex, kind: .F64, width: 3, count: d.verts(), blocks: move pos })
+    attrs.push(Attr { name: "corner_vertex", domain: .Corner, kind: .U32, width: 1, count: d.corner.len(), blocks: move corner })
+    attrs.push(Attr { name: "face_start", domain: .Face, kind: .U32, width: 1, count: d.faces(), blocks: move start })
+    attrs.push(Attr { name: "face_tags", domain: .Face, kind: .U32, width: 1, count: d.faces(), blocks: move tags })
+    buf.clear()
+    for a in attrs {
+        put_text(mut buf, a.name)
+        buf.push_u64_le(a.width)
+        buf.push_u64_le(a.count)
+        for b in a.blocks { put_fp(mut buf, if a.kind == .F64 { s.f[b.to_u64()].fp } else { s.u[b.to_u64()].fp }) }
+        s.bytes += std.mem.size_of<Attr>() + a.blocks.len() * 4
+    }
+    for t in d.tag_names { put_text(mut buf, t) }
+    s.bytes += std.mem.size_of<MeshVer>() + d.tag_names.len() * std.mem.size_of<str>()
+    s.meshes.push(MeshVer {
+        attrs: move attrs
+        tag_names: d.tag_names.clone()
+        verts: d.verts()
+        corners: d.corner.len()
+        faces: d.faces()
+        fp: fp_of(buf)
+        report: .None
+    })
+    (s.meshes.len() - 1).to_u32()
+}
+
+/// Unpacks a stored mesh. An attribute this version does not know is a trap, never a silent loss.
+pub fn Store.load(s: Store, id: u32) -> MeshData {
+    let m = s.meshes[id.to_u64()]
+    let d = MeshData.empty()
+    d.tag_names = m.tag_names.clone()
+    for a in m.attrs {
+        if a.name == "position" {
+            d.pos.reserve(a.count * 3)
+            for b in a.blocks { d.pos.append_copy(s.f[b.to_u64()].data) }
+        } else {
+            let all: Vec<u32> = Vec.with_capacity(a.count)
+            for b in a.blocks { all.append_copy(s.u[b.to_u64()].data) }
+            if a.name == "corner_vertex" { d.corner = move all }
+            else if a.name == "face_start" { d.start = move all }
+            else if a.name == "face_tags" { d.tags = move all }
+            else { assert false }
+        }
+    }
+    d
+}
+
+/// The box around a mesh once `m` is applied to it.
+pub fn Store.bounds(s: Store, id: u32, m: M34) -> (V3, V3) {
+    let lo = v3(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+    let hi = lo.times(-1.0)
+    for a in s.meshes[id.to_u64()].attrs {
+        if a.name != "position" { continue }
+        for b in a.blocks {
+            let xs = s.f[b.to_u64()].data.view_of()
+            let i: u64 = 0
+            while i < xs.len() {
+                let p = m.point(v3(xs[i], xs[i + 1], xs[i + 2]))
+                lo = lo.lower(p)
+                hi = hi.upper(p)
+                i += 3
+            }
+        }
+    }
+    (lo, hi)
+}

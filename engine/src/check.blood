@@ -1,0 +1,297 @@
+/// Geometry measurements and the checks every commit must pass.
+namespace bb
+
+/// What is known about one mesh, in its own space. Topology is judged after joining vertices at
+/// exactly the same position, because that is what another program sees after importing the export.
+@derive(Copy)
+pub struct Report {
+    pub verts: u64 = 0
+    pub edges: u64 = 0
+    pub faces: u64 = 0
+    pub tris: u64 = 0
+    /// Edges with one face: a hole or an open border.
+    pub open_edges: u64 = 0
+    /// Edges with more than two faces.
+    pub crowded_edges: u64 = 0
+    /// Edges whose two faces disagree about which side is out.
+    pub winding_faults: u64 = 0
+    /// Vertices where separate parts of the surface touch at a point.
+    pub pinched_verts: u64 = 0
+    pub degenerate_faces: u64 = 0
+    /// Extra vertices sharing a position with another one.
+    pub doubled_verts: u64 = 0
+    pub area: f64 = 0.0
+    /// Signed; only meaningful when the surface is closed.
+    pub volume: f64 = 0.0
+    pub min: V3 = V3 {}
+    pub max: V3 = V3 {}
+}
+
+/// How strict commits are about one object.
+@derive(Copy, Eq)
+pub enum Strictness {
+    /// A solid: no holes, and outside facing out.
+    Closed
+    /// A sheet such as cloth or a leaf: open borders are fine, other faults are not.
+    OpenOk
+}
+
+pub fn Report.is_closed(r: Report) -> bool {
+    r.faces > 0 && r.open_edges == 0 && r.crowded_edges == 0 && r.winding_faults == 0 && r.pinched_verts == 0
+}
+
+/// The faults that matter at this strictness, as text. Empty means the mesh passes.
+pub fn Report.faults(r: Report, how: Strictness) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.faces == 0 { out.push("no faces") }
+    if how == .Closed && r.open_edges > 0 { out.push("${r.open_edges} open edges (1 face)") }
+    if r.crowded_edges > 0 { out.push("${r.crowded_edges} non-manifold edges (3 or more faces)") }
+    if r.winding_faults > 0 { out.push("${r.winding_faults} edges between faces with opposite winding") }
+    if r.pinched_verts > 0 { out.push("${r.pinched_verts} vertices where the surface only touches at a point") }
+    if r.degenerate_faces > 0 { out.push("${r.degenerate_faces} faces with no area") }
+    if how == .Closed && r.is_closed() && !(r.volume > 0.0) { out.push("inside out (volume ${r.volume})") }
+    out
+}
+
+/// Origin-shifted Newell normal; its length is twice the area.
+/// Derived from Sculta v0.5.0 (9e02c2a), crates/sculta-core/src/mesh.rs (`face_normal`), GPL-3.0-or-later.
+/// Changed 2026-12-25: rewritten in Blood, and returned without normalising.
+pub fn MeshData.newell(d: MeshData, face: u64) -> V3 {
+    let from = d.first(face)
+    let to = d.last(face)
+    let o = d.point(d.corner[from])
+    let n = v3(0.0, 0.0, 0.0)
+    let prev = v3(0.0, 0.0, 0.0)
+    for c in (from + 1)..to {
+        let next = d.point(d.corner[c]).sub(o)
+        n = n.add(prev.cross(next))
+        prev = next
+    }
+    n
+}
+
+/// Which diagonal splits a quad without leaving it: true for corners 0-2.
+/// Derived from Sculta v0.5.0 (9e02c2a), crates/sculta-core/src/mesh.rs (`triangulate_face`), GPL-3.0-or-later.
+/// Changed 2026-12-25: rewritten in Blood.
+priv fn split_02(d: MeshData, from: u64, normal: V3) -> bool {
+    let a = d.point(d.corner[from])
+    let b = d.point(d.corner[from + 1])
+    let c = d.point(d.corner[from + 2])
+    let e = d.point(d.corner[from + 3])
+    let ok02 = b.sub(a).cross(c.sub(a)).dot(normal) >= 0.0 && c.sub(a).cross(e.sub(a)).dot(normal) >= 0.0
+    let ok13 = c.sub(b).cross(e.sub(b)).dot(normal) >= 0.0 && e.sub(b).cross(a.sub(b)).dot(normal) >= 0.0
+    if ok02 != ok13 { return ok02 }
+    let p = c.sub(a)
+    let q = b.sub(e)
+    p.dot(p) <= q.dot(q)
+}
+
+/// Appends the triangles of a face to `out` as corner indices. False when the face has more than four
+/// sides and is not convex, which this version cannot split.
+pub fn MeshData.triangulate(d: MeshData, face: u64, mut out: Vec<u32>) -> bool {
+    let from = d.first(face)
+    let n = d.last(face) - from
+    if n < 3 { return false }
+    let normal = d.newell(face)
+    let f = from.to_u32()
+    if n == 4 && !split_02(d, from, normal) {
+        for k in [1u32, 2, 3, 1, 3, 0] { out.push(f + k) }
+        return true
+    }
+    let a = d.point(d.corner[from])
+    for k in 1..(n - 1) {
+        let b = d.point(d.corner[from + k]).sub(a)
+        let c = d.point(d.corner[from + k + 1]).sub(a)
+        if n > 4 && b.cross(c).dot(normal) < 0.0 { return false }
+        out.push(f)
+        out.push(f + k.to_u32())
+        out.push(f + k.to_u32() + 1)
+    }
+    true
+}
+
+priv fn hash3(a: f64, b: f64, c: f64) -> u64 {
+    std.hash.wymix(std.hash.wymix(a.to_bits() ^ 0xa0761d6478bd642f, b.to_bits() ^ 0xe7037ed1a0b428db), c.to_bits() ^ 0x8ebc6af09c88c6e3)
+}
+
+pub const NONE: u32 = 0xffff_ffff
+
+/// For every vertex, the first vertex at exactly the same position.
+pub fn weld(pos: [f64]) -> Vec<u32> {
+    let n = pos.len() / 3
+    let cap: u64 = 16
+    while cap < n * 2 { cap *= 2 }
+    let table: Vec<u32> = Vec.filled(cap, NONE)
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for v in 0..n {
+        let i = v * 3
+        let slot = hash3(pos[i], pos[i + 1], pos[i + 2]) & (cap - 1)
+        while true {
+            let o = table[slot]
+            if o == NONE {
+                table[slot] = v.to_u32()
+                out.push(v.to_u32())
+                break
+            }
+            let j = o.to_u64() * 3
+            if pos[i] == pos[j] && pos[i + 1] == pos[j + 1] && pos[i + 2] == pos[j + 2] {
+                out.push(o)
+                break
+            }
+            slot = (slot + 1) & (cap - 1)
+        }
+    }
+    out
+}
+
+/// Union-find with path halving.
+pub fn root(mut up: Vec<u32>, x: u32) -> u32 {
+    let i = x
+    while up[i.to_u64()] != i {
+        let next = up[up[i.to_u64()].to_u64()]
+        up[i.to_u64()] = next
+        i = next
+    }
+    i
+}
+
+pub fn join(mut up: Vec<u32>, a: u32, b: u32) {
+    let x = root(mut up, a)
+    let y = root(mut up, b)
+    // The smaller index wins, so results do not depend on the order of joins.
+    if x < y { up[y.to_u64()] = x } else { up[x.to_u64()] = y }
+}
+
+/// For every corner, the next corner around its face.
+pub fn MeshData.next_corners(d: MeshData) -> Vec<u32> {
+    let next: Vec<u32> = Vec.with_capacity(d.corner.len())
+    for f in 0..d.faces() {
+        let a = d.first(f)
+        let b = d.last(f)
+        for c in a..b { next.push((if c + 1 < b { c + 1 } else { a }).to_u32()) }
+    }
+    next
+}
+
+/// Half-edges grouped by undirected edge. Entry `i` is `(higher vertex << 32) | corner`, sorted inside
+/// the bucket of the lower vertex, so the halves of one edge are neighbours.
+pub struct Edges { pub items: Vec<u64>, pub bucket: Vec<u32> }
+
+/// `keep` picks which corners take part; a corner stands for the half-edge that starts at it.
+pub fn edges_of(vert: [u32], next: [u32], keep: u64 -> bool) -> Edges {
+    let nv: u64 = 0
+    for v in vert { nv = std.num.max(nv, v.to_u64() + 1) }
+    let bucket: Vec<u32> = Vec.filled(nv + 1, 0)
+    for c in 0..vert.len() {
+        if !keep(c) { continue }
+        let a = vert[c]
+        let b = vert[next[c].to_u64()]
+        if a != b { bucket[std.num.min(a, b).to_u64() + 1] += 1 }
+    }
+    for v in 0..nv { bucket[v + 1] += bucket[v] }
+    let fill = bucket.clone()
+    let items: Vec<u64> = Vec.filled(bucket[nv].to_u64(), 0)
+    for c in 0..vert.len() {
+        if !keep(c) { continue }
+        let a = vert[c]
+        let b = vert[next[c].to_u64()]
+        if a == b { continue }
+        let u = std.num.min(a, b).to_u64()
+        items[fill[u].to_u64()] = (std.num.max(a, b).to_u64() << 32) | c
+        fill[u] += 1
+    }
+    for v in 0..nv {
+        let a = bucket[v].to_u64()
+        let b = bucket[v + 1].to_u64()
+        if b - a > 1 {
+            let part = items.items.slice_mut(a, b)
+            std.slice.sort_u64(mut part)
+        }
+    }
+    Edges { items: move items, bucket: move bucket }
+}
+
+/// Measures a mesh and counts its faults.
+pub fn check_mesh(d: MeshData) -> Report {
+    let r = Report { verts: d.verts(), faces: d.faces() }
+    if r.verts == 0 || r.faces == 0 { return r }
+    let at = weld(d.pos)
+    for v in 0..r.verts { if at[v].to_u64() != v { r.doubled_verts += 1 } }
+    let vert: Vec<u32> = Vec.with_capacity(d.corner.len())
+    for v in d.corner { vert.push(at[v.to_u64()]) }
+    let next = d.next_corners()
+
+    r.min = d.point(d.corner[0])
+    r.max = r.min
+    let origin = r.min
+    let six: f64 = 0.0
+    let tri: Vec<u32> = []
+    for f in 0..r.faces {
+        let from = d.first(f)
+        let to = d.last(f)
+        let longest: f64 = 0.0
+        let repeated = to - from < 3
+        for c in from..to {
+            let p = d.point(d.corner[c])
+            r.min = r.min.lower(p)
+            r.max = r.max.upper(p)
+            let e = d.point(d.corner[next[c].to_u64()]).sub(p)
+            longest = longest.max(e.dot(e))
+            if vert[c] == vert[next[c].to_u64()] { repeated = true }
+        }
+        let twice = d.newell(f).length()
+        r.area += twice * 0.5
+        if repeated || !(twice > 1e-12 * longest) { r.degenerate_faces += 1 }
+        tri.clear()
+        // A face that cannot be split is reported as degenerate, so it can never pass a check.
+        if !repeated && !d.triangulate(f, mut tri) { r.degenerate_faces += 1 }
+        r.tris += tri.len() / 3
+        let k: u64 = 0
+        while k < tri.len() {
+            let a = d.point(d.corner[tri[k].to_u64()]).sub(origin)
+            let b = d.point(d.corner[tri[k + 1].to_u64()]).sub(origin)
+            let c = d.point(d.corner[tri[k + 2].to_u64()]).sub(origin)
+            six += a.dot(b.cross(c))
+            k += 3
+        }
+    }
+    r.volume = six / 6.0
+
+    // Corners that can reach each other across shared edges form one fan around their vertex.
+    let edges = edges_of(vert, next, { _ => true })
+    let up: Vec<u32> = Vec.from_fn(vert.len()) { c => c.to_u32() }
+    for v in 0..(edges.bucket.len() - 1) {
+        let i = edges.bucket[v].to_u64()
+        let stop = edges.bucket[v + 1].to_u64()
+        while i < stop {
+            let j = i + 1
+            while j < stop && (edges.items[j] >> 32) == (edges.items[i] >> 32) { j += 1 }
+            r.edges += 1
+            if j - i == 1 { r.open_edges += 1 }
+            if j - i > 2 { r.crowded_edges += 1 }
+            if j - i == 2 {
+                let a = (edges.items[i] & 0xffff_ffff).to_u32()
+                let b = (edges.items[i + 1] & 0xffff_ffff).to_u32()
+                if vert[a.to_u64()] == vert[b.to_u64()] {
+                    r.winding_faults += 1
+                } else {
+                    join(mut up, a, next[b.to_u64()])
+                    join(mut up, next[a.to_u64()], b)
+                }
+            }
+            i = j
+        }
+    }
+    let fan: Vec<u32> = Vec.filled(r.verts, NONE)
+    let seen: Vec<bool> = Vec.filled(r.verts, false)
+    for c in 0..vert.len() {
+        let v = vert[c].to_u64()
+        let k = root(mut up, c.to_u32())
+        if fan[v] == NONE { fan[v] = k }
+        else if fan[v] != k && !seen[v] {
+            seen[v] = true
+            r.pinched_verts += 1
+        }
+    }
+    r
+}

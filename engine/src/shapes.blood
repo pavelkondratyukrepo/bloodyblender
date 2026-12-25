@@ -1,0 +1,202 @@
+/// Primitive shapes, centred on the origin with Z up.
+///
+/// Derived from Sculta v0.5.0 (9e02c2a), crates/sculta-core/src/primitives.rs (`make_box_raw`,
+/// `make_cone_impl`, `make_sphere_with_max_segs`), GPL-3.0-or-later.
+/// Changed 2026-12-25: rewritten in Blood; the first vertex of a ring lies on +Y, as in
+/// Blender; no size is silently clamped, callers check ranges first.
+namespace bb
+
+priv fn face(mut d: MeshData, tag: str, verts: [u32]) {
+    let bit = d.tag_bit(tag) ?? 0
+    d.add_face(verts, bit)
+}
+
+pub fn make_box(size: V3) -> MeshData {
+    let d = MeshData.empty()
+    let h = size.times(0.5)
+    for z in [-1.0f64, 1.0] {
+        d.add_vert(v3(0.0 - h.x, 0.0 - h.y, h.z * z))
+        d.add_vert(v3(h.x, 0.0 - h.y, h.z * z))
+        d.add_vert(v3(h.x, h.y, h.z * z))
+        d.add_vert(v3(0.0 - h.x, h.y, h.z * z))
+    }
+    face(mut d, "top", [4u32, 5, 6, 7])
+    face(mut d, "bottom", [0u32, 3, 2, 1])
+    face(mut d, "front", [0u32, 1, 5, 4])
+    face(mut d, "back", [2u32, 3, 7, 6])
+    face(mut d, "left", [3u32, 0, 4, 7])
+    face(mut d, "right", [1u32, 2, 6, 5])
+    d
+}
+
+/// Point `i` of `n` on a unit circle, counter-clockwise seen from above.
+priv fn ring_point(i: u64, n: u64) -> (f64, f64) {
+    let (s, c) = sin_cos_deg(360.0 * i.to_f64() / n.to_f64())
+    (0.0 - s, c)
+}
+
+pub fn make_cylinder(radius: f64, height: f64, sides: u64) -> MeshData {
+    let d = MeshData.empty()
+    let h = height * 0.5
+    for i in 0..sides {
+        let (x, y) = ring_point(i, sides)
+        d.add_vert(v3(radius * x, radius * y, 0.0 - h))
+        d.add_vert(v3(radius * x, radius * y, h))
+    }
+    for i in 0..sides {
+        let a = (2 * i).to_u32()
+        let b = (2 * ((i + 1) % sides)).to_u32()
+        face(mut d, "side", [a, b, b + 1, a + 1])
+    }
+    let low: Vec<u32> = Vec.from_fn(sides) { i => (2 * (sides - 1 - i)).to_u32() }
+    let high: Vec<u32> = Vec.from_fn(sides) { i => (2 * i + 1).to_u32() }
+    face(mut d, "bottom", low)
+    face(mut d, "top", high)
+    d
+}
+
+/// `rings` counts the bands of faces from pole to pole, as in Blender.
+pub fn make_uv_sphere(radius: f64, segments: u64, rings: u64) -> MeshData {
+    let d = MeshData.empty()
+    d.add_vert(v3(0.0, 0.0, 0.0 - radius))
+    d.add_vert(v3(0.0, 0.0, radius))
+    let circle: Vec<V3> = Vec.from_fn(segments) { i =>
+        let (x, y) = ring_point(i, segments)
+        v3(x, y, 0.0)
+    }
+    for k in 1..rings {
+        let (s, c) = sin_cos_deg(180.0 * k.to_f64() / rings.to_f64())
+        for p in circle { d.add_vert(v3(radius * s * p.x, radius * s * p.y, 0.0 - radius * c)) }
+    }
+    let seg = segments.to_u32()
+    let bit = d.tag_bit("surface") ?? 0
+    let top = 2 + (rings.to_u32() - 2) * seg
+    for i in 0u32..seg {
+        let j = if i + 1 < seg { i + 1 } else { 0 }
+        d.add_face([0u32, 2 + j, 2 + i], bit)
+    }
+    for k in 0u32..(rings.to_u32() - 2) {
+        let r0 = 2 + k * seg
+        let r1 = r0 + seg
+        for i in 0u32..seg {
+            let j = if i + 1 < seg { i + 1 } else { 0 }
+            d.add_face([r0 + i, r0 + j, r1 + j, r1 + i], bit)
+        }
+    }
+    for i in 0u32..seg {
+        let j = if i + 1 < seg { i + 1 } else { 0 }
+        d.add_face([1u32, top + i, top + j], bit)
+    }
+    d
+}
+
+pub enum ExtrudeError {
+    /// The chosen faces point in directions that cancel out.
+    NoDirection
+    /// Some chosen face points against the extrusion, so it would cut into the solid.
+    Inward { faces: u64 }
+    TooManyTags
+}
+
+/// Moves the chosen faces outward by `dist` along their average normal and closes the gap with walls.
+///
+/// Derived from Sculta v0.5.0 (9e02c2a), crates/sculta-core/src/ops.rs (`extrude_faces`), GPL-3.0-or-later.
+/// Changed 2026-12-25: rewritten in Blood, outward only. A vertex is duplicated once per group of
+/// chosen faces that share edges, not once per call, and one with no wall is moved instead of
+/// duplicated. Existing vertices, corners and faces therefore keep their places in the arrays.
+pub fn extrude(mut d: MeshData, chosen: Vec<bool>, dist: f64, tag: Option<str>) -> V3 fails { ExtrudeError } {
+    let sum = v3(0.0, 0.0, 0.0)
+    for f in 0..d.faces() {
+        if !chosen[f] { continue }
+        let n = d.newell(f)
+        let l = n.length()
+        if l > 0.0 { sum = sum.add(n.times(1.0 / l)) }
+    }
+    if !(sum.length() > 1e-6) { fail .NoDirection }
+    let dir = sum.times(1.0 / sum.length())
+    let against: u64 = 0
+    for f in 0..d.faces() {
+        if !chosen[f] { continue }
+        let n = d.newell(f)
+        if n.dot(dir) < -1e-9 * n.length() { against += 1 }
+    }
+    if against > 0 { fail .Inward { faces: against } }
+
+    let cap = 0u32
+    let .Some(cap_bit) = d.tag_bit("cap") else { fail .TooManyTags }
+    let .Some(wall_bit) = d.tag_bit("wall") else { fail .TooManyTags }
+    cap = cap_bit
+    if tag is .Some(t) {
+        let .Some(own) = d.tag_bit(t) else { fail .TooManyTags }
+        cap = cap | own
+    }
+
+    let next = d.next_corners()
+    let picked: Vec<bool> = Vec.filled(d.corner.len(), false)
+    for f in 0..d.faces() {
+        if !chosen[f] { continue }
+        for c in d.first(f)..d.last(f) { picked[c] = true }
+    }
+    // Uses of each vertex that stay behind, and whether a wall starts from it.
+    let nv = d.verts()
+    let stays: Vec<bool> = Vec.filled(nv, false)
+    for c in 0..d.corner.len() { if !picked[c] { stays[d.corner[c].to_u64()] = true } }
+
+    let edges = edges_of(d.corner, next, { c => picked[c] })
+    let up: Vec<u32> = Vec.from_fn(d.corner.len()) { c => c.to_u32() }
+    let walls: Vec<u32> = []
+    for v in 0..(edges.bucket.len() - 1) {
+        let i = edges.bucket[v].to_u64()
+        let stop = edges.bucket[v + 1].to_u64()
+        while i < stop {
+            let j = i + 1
+            while j < stop && (edges.items[j] >> 32) == (edges.items[i] >> 32) { j += 1 }
+            if j - i == 2 {
+                let a = (edges.items[i] & 0xffff_ffff).to_u32()
+                let b = (edges.items[i + 1] & 0xffff_ffff).to_u32()
+                join(mut up, a, next[b.to_u64()])
+                join(mut up, next[a.to_u64()], b)
+            } else {
+                for k in i..j { walls.push((edges.items[k] & 0xffff_ffff).to_u32()) }
+            }
+            i = j
+        }
+    }
+    walls.sort()
+    for c in walls {
+        stays[d.corner[c.to_u64()].to_u64()] = true
+        stays[d.corner[next[c.to_u64()].to_u64()].to_u64()] = true
+    }
+
+    let step = dir.times(dist)
+    let old = d.corner.clone()
+    let moved: Vec<bool> = Vec.filled(nv, false)
+    let copy_of: Vec<u32> = Vec.filled(d.corner.len(), NONE)
+    for c in 0..old.len() {
+        if !picked[c] { continue }
+        let v = old[c].to_u64()
+        if !stays[v] {
+            if !moved[v] {
+                moved[v] = true
+                let p = d.point(old[c]).add(step)
+                d.pos[v * 3] = p.x + 0.0
+                d.pos[v * 3 + 1] = p.y + 0.0
+                d.pos[v * 3 + 2] = p.z + 0.0
+            }
+            continue
+        }
+        let r = root(mut up, c.to_u32()).to_u64()
+        if copy_of[r] == NONE {
+            let p = d.point(old[c]).add(step)
+            copy_of[r] = d.add_vert(p)
+        }
+        d.corner[c] = copy_of[r]
+    }
+    for f in 0..chosen.len() { if chosen[f] { d.tags[f] = d.tags[f] | cap } }
+    for c in walls {
+        let i = c.to_u64()
+        let j = next[i].to_u64()
+        d.add_face([old[i], old[j], d.corner[j], d.corner[i]], wall_bit)
+    }
+    step
+}

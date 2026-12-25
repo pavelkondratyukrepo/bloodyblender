@@ -1,0 +1,66 @@
+/// Spike tests 4 and 5. The counts are asserted; the times are only printed, because they depend on
+/// the machine. Run with --release for times that mean something.
+namespace bb
+
+priv fn run(mut e: Engine, ops: str) -> Staged fails { Fault } { e.stage(std.json.Value.parse(ops) ?? std.json.Value.Null)? }
+
+priv fn ms(from: u64) -> f64 { ((std.perf.now_ns() - from).to_f64() / 1e4).round() / 100.0 }
+
+test "moving one object of 10,000 works out one object" {
+    let e = Engine.new()
+    let ops = std.bytes.Bytes.new()
+    for i in 0..10000 {
+        ops.push_str(if i == 0 { "[" } else { "," })
+        ops.push_str("{\"op\":\"add_box\",\"name\":\"b$i\",\"location_m\":[${i % 100},${i / 100},0]}")
+    }
+    ops.push_str("]")
+    let t = std.perf.now_ns()
+    let s = run(mut e, ops.to_str()?)?
+    assert s.evaluated == 10000
+    e.commit(move s, "")
+    let built = ms(t)
+    t = std.perf.now_ns()
+    s = run(mut e, r#"[{"op":"transform","target":"b5050","location_m":[1,2,3]}]"#)?
+    let n = s.evaluated
+    e.commit(move s, "")
+    let moved = ms(t)
+    assert n == 1
+    assert e.world.scene.audit(e.world.store).is_none()
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("test 4: 10000 objects added in $built ms, one moved in $moved ms, $n object worked out again") }
+}
+
+test "editing one face of a million triangles stores little, and undo is exact" {
+    let e = Engine.new()
+    let t = std.perf.now_ns()
+    let s = run(mut e, r#"[{"op":"add_uv_sphere","name":"big","segments":1000,"rings":501}]"#)?
+    let first = s.stored_bytes
+    e.commit(move s, "")
+    let made = ms(t)
+    let r = e.world.report(0)
+    assert r.tris == 1_000_000
+    let hash = e.world.scene.hash
+    // One face somewhere in the middle, chosen by number because no selector picks a single one here.
+    t = std.perf.now_ns()
+    e.world.begin()
+    let d = e.world.store.load(0)
+    let chosen: Vec<bool> = Vec.filled(d.faces(), false)
+    chosen[250_000] = true
+    extrude(mut d, chosen, 0.01, .None)?
+    let mesh = e.world.store.put(d, .Some(0))
+    let o = e.world.scene.obj(0).to_owned()
+    o.mesh = mesh
+    e.world.set(0, .Some(move o))
+    s = e.finish(1)?
+    let stored = s.stored_bytes
+    e.commit(move s, "")
+    let edited = ms(t)
+    assert stored <= 1_048_576
+    assert e.world.scene.hash != hash
+    t = std.perf.now_ns()
+    s = e.stage_undo(1)?
+    assert s.stored_bytes == 0
+    e.commit(move s, "")
+    let undone = ms(t)
+    assert e.world.scene.hash == hash
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("test 5: sphere of 1000000 triangles made in $made ms and $first bytes; one face extruded in $edited ms and $stored bytes; undone in $undone ms") }
+}

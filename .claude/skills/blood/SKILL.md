@@ -33,6 +33,9 @@ Each was seen here on 0.0.22; the reports in `docs/reports/` give the context.
 - **No `+` on `pkg/math` vectors and no `u128`.** Use the named functions.
 - **`Shared<T>` is released by hand and cannot be a `BTreeMap` value.** Keep shared data in one store and refer to it by integer id.
 - **C sources need a `windows: Link` block** in `package.blood`, and headers must come from VS 2022.
+- **A view cannot be lent out of an `Option` inside a struct** (`view_escapes`). Keep the values in a plain `Vec` with a separate `Vec<bool>` for "in use".
+- **An open callback failure (`fails E`) cannot be caught, only forwarded with `?`.** If you must clean up on failure, split the work into steps and let the caller loop.
+- **A trailing `;` does not discard a value.** A function without `-> T` that ends in a call returning something is refused; write `let _ = call()`.
 
 ## Adding to this file
 

@@ -1,0 +1,7 @@
+namespace bb
+
+test "sizes keep their digits however small they are" {
+    assert tidy_size(1e-12) == 1e-12 && tidy_size(0.0) == 0.0 && tidy_size(-8.000000000000002) == -8.0
+    assert tidy_size(1.2990381056766578e-6) == 1.299038106e-6
+    assert tidy(90.00000000000001) == 90.0 && tidy(-1e-17).to_bits() == 0.0f64.to_bits()
+}
