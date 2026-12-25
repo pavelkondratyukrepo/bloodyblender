@@ -6,7 +6,7 @@ Updated 2026-12-25.
 - Demo (`blender-blood`, commit `ac16571`) ported to Windows: builds, 89/89 tests (9 Metal-only ones return early), Studio, MP4 export, CPython scripts. File export runs, but its `.blend` files crash real Blender and FBX comes in 100x too small (see the audit). Kept locally as a patch, not published, because it contains lines of the unlicensed demo.
 
 ## In progress
-Four agents are writing reports to `blender-blood/docs/port/`. When all are done, move them to `docs/reports/`:
+Reports in `docs/reports/`:
 1. `01-codebase-audit.md`: DONE, already in `docs/reports/`
 2. `02-blender-scope.md`: DONE, already in `docs/reports/`
 3. `03-mcp.md`: DONE, already in `docs/reports/`
@@ -61,7 +61,7 @@ Do not extend the demo (confirmed by the audit). Use blender-blood for lessons a
 - 2026-12-25: the name is BloodyBlender, public at `github.com/pavelkondratyukrepo/bloodyblender`.
 - 2026-12-25: license is GPL-3.0-or-later.
 - 2026-12-25: Pavel approved downloading Sculta 0.5.0 (`sculta-windows-x86_64.zip`) to test it and add it to the fair test as a third contestant. If it is good enough, consider building on it.
-- 2026-12-25: this folder (`blood testing`) is the new project. Pavel approved permanently deleting the `blender-blood/` clone once all four agents have finished.
+- 2026-12-25: this folder (`blood testing`) is the new project. The `blender-blood/` clone was deleted on 2026-12-25 with Pavel's approval. Our Windows patch for it is in `archive/` (local only).
 
 ## Design
 `docs/CORE_DESIGN.md` describes the core and a small spike with pass/fail tests. An agent is building the spike in `engine/`; nothing there is proven until a second agent has tried to break it.
@@ -69,17 +69,16 @@ Do not extend the demo (confirmed by the audit). Use blender-blood for lessons a
 ## Next
 Work through this without waiting, and leave anything that needs an answer under "Waiting for Pavel".
 
-1. Collect the last three reports into `docs/reports/`: `04-blood-platform.md`, `05-sculta.md`, `06-sculta-port-map.md`. Check their main claims, then commit.
-2. Once those agents are finished, confirm that nothing still uses `blender-blood/` and that its reports are saved, then delete the clone (approved).
-3. With the PC quieter, rerun `checks/blood-bench/rerun.sh`.
-4. Write `docs/PLAN.md`: Blood or not, what to port from Sculta, build order, checks, first milestone.
-5. If the evidence supports Blood, start the first spike in `docs/CORE_DESIGN.md`. One agent builds it and a different one tries to break it. Commit only what works, and say plainly what does not.
-
-6. If the spike passes its tests, carry on with the next milestones in `docs/PLAN.md`, one at a time, each passing its Blender comparison and an independent break attempt before the next begins.
+1. Read `docs/reports/09-blood-blender-tested.md` and `10-engine-attack.md` when their agents finish, check the main claims, and commit.
+2. Fix the faults the attack finds in `engine/`, each with a test that fails first.
+3. Fixer: score the untrained model, then decide on a bigger one, training and the weight-editing experiment (`fixer/README.md`).
+4. Write `docs/PLAN.md` once report 09 is in: build order, what comes from sculta-blood, checks, next milestone.
+5. With the PC quieter, rerun `checks/blood-bench/rerun.sh`.
+6. Next milestones, one at a time, each passing its Blender comparison and an independent attack before the next begins.
 
 Pavel's instruction: keep working until told otherwise, unless something is truly blocked. Stop a line of work if its tests keep failing for the same reason, and record that as a finding instead of pushing on.
 
-Limits: no new downloads, no outside contributions, no force-push, nothing published outside this repo.
+Limits: ask before new downloads (bigger local models are approved), no outside contributions, no force-push, nothing published outside this repo.
 
 ## Waiting for Pavel
 - Direction after finding `blood-blender`: help bring it to Windows, keep building our own, or both. Decide once report 09 is in.
