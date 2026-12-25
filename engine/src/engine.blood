@@ -13,6 +13,8 @@ pub struct Revision {
     pub undo_to: Option<u64>
     pub hash: Fp
     pub changes: Vec<Change>
+    /// The request that made it, so a client that lost the reply can recognise it.
+    pub run_id: str
 }
 
 /// The result of staging a run, still waiting for `commit` or `abort`.
@@ -24,6 +26,10 @@ pub struct Staged {
     pub evaluated: u64
     pub stored_bytes: u64
     pub warnings: Vec<str>
+    /// Objects that were not changed themselves but moved with a parent.
+    pub followers: Vec<u32>
+    /// Whether changed meshes pass through themselves: none, found or not_checked. Empty when no mesh changed.
+    pub crossing: str
 }
 
 pub struct Engine {
@@ -37,10 +43,15 @@ pub struct Engine {
 
 /// Nothing may end up further than this from the scene's origin.
 pub const MAX_WORLD: f64 = 1e9
+/// Nothing may be thinner than this in the scene.
+pub const MIN_WORLD: f64 = 0.000001
+/// A run looks for surfaces that pass through themselves in meshes of up to this many triangles
+/// together. The check tool has no limit.
+pub const CROSSING_BUDGET: u64 = 100_000
 pub const MAX_OPS: u64 = 10_000
 
 pub fn Engine.new() -> Engine {
-    let first = Revision { label: "empty scene", ops: 0, undo_to: .None, hash: Fp {}, changes: [] }
+    let first = Revision { label: "empty scene", ops: 0, undo_to: .None, hash: Fp {}, changes: [], run_id: "" }
     Engine { world: World.new(), ops: registry(), revs: [move first], notice: "" }
 }
 
@@ -85,21 +96,89 @@ priv fn check_changes(mut w: World, changes: Vec<Change>) fails { Fault } {
             fail Fault { code: .CheckFailed, message: "'${o.name}' would not be a sound solid: ${std.text.join(faults, "; ")}", hint: "nothing was changed" }
         }
     }
-    for k in 0..w.scene.used.len() {
-        if !w.scene.used[k] { continue }
+    let recent = w.scene.recent.clone()
+    for i in recent {
+        let k = i.to_u64()
         let d = w.scene.derived[k]
         if !d.min.within(MAX_WORLD) || !d.max.within(MAX_WORLD) {
-            fail Fault { code: .OutOfRange, message: "'${w.scene.obj(k.to_u32()).name}' would reach further than $MAX_WORLD m from the origin", hint: "check the scale and location of its parents" }
+            fail Fault { code: .OutOfRange, message: "'${w.scene.obj(i).name}' would reach further than $MAX_WORLD m from the origin", hint: "check the scale and location of its parents" }
+        }
+        let r = w.report(w.scene.obj(i).mesh)
+        let thin = d.world.thinnest(r.max.sub(r.min))
+        if !(thin >= MIN_WORLD) {
+            fail Fault { code: .OutOfRange, message: "'${w.scene.obj(i).name}' would be only $thin m thick in the scene", allowed: "at least $MIN_WORLD m in every direction", hint: "check its scale and that of its parents, which multiply" }
         }
     }
+}
+
+/// Looks for surfaces that pass through themselves in the meshes this run made, and warns about them.
+/// This is a warning, not a refusal: the result is what was asked for and matches Blender, and it can
+/// be a step on the way to something else.
+priv fn warn_crossings(mut w: World, changes: Vec<Change>) -> str {
+    let seen: Set<u32> = Set.new()
+    let left = CROSSING_BUDGET
+    let found = false
+    let skipped = false
+    for c in changes {
+        let .Some(o) = c.after else { continue }
+        if (c.before is .Some(b) && b.mesh == o.mesh) || !seen.insert(o.mesh) { continue }
+        let tris = w.report(o.mesh).tris
+        let known = w.store.meshes[o.mesh.to_u64()].crossings.is_some()
+        let n: Option<u64> = if known || tris <= left { w.crossings(o.mesh) } else { .None }
+        if !known { left -= std.num.min(tris, left) }
+        match n {
+            .Some(0) => {}
+            .Some(k) => {
+                found = true
+                w.warn("'${o.name}' touches or passes through itself (${crossing_text(k)}), so it is not a sound solid and its volume cannot be trusted")
+            }
+            .None => {
+                skipped = true
+                w.warn("'${o.name}' was not checked for passing through itself, because this run changed too many triangles; the check tool does it")
+            }
+        }
+    }
+    if found { "found" } else if skipped { "not_checked" } else if seen.is_empty() { "" } else { "none" }
+}
+
+pub fn crossing_text(n: u64) -> str { if n >= MAX_CROSSINGS { "$MAX_CROSSINGS or more pairs of triangles" } else { "$n pairs of triangles" } }
+
+/// Says so when positions just given are relative to a parent, which is easy to miss.
+priv fn warn_relative(mut w: World, changes: Vec<Change>) {
+    let first: str = ""
+    let n: u64 = 0
+    for c in changes {
+        let .Some(o) = c.after else { continue }
+        if o.parent is .None || (c.before is .Some(b) && b.parent == o.parent) { continue }
+        if n == 0 { first = o.name.clone() }
+        n += 1
+    }
+    if n == 0 { return }
+    let who: str = if n == 1 { "'$first'" } else { "'$first' and ${n - 1} others" }
+    w.warn("location, rotation and scale of $who count from the parent, not from the scene; origin_in_scene_m shows where they ended up")
 }
 
 priv fn Engine.finish_stage(mut e: Engine, ops: u64, undo_to: Option<u64>, before: u64) -> Staged fails { Fault } {
     let changes = collect(e.world)
     let evaluated = e.world.scene.evaluate(e.world.store)
-    check_changes(mut e.world, changes)?
+    let followers: Vec<u32> = []
+    let crossing: str = ""
     let stored = e.world.store.bytes - before
-    Staged { changes: move changes, ops, undo_to, evaluated, stored_bytes: stored, warnings: e.world.warnings.clone() }
+    // A run in the journal passed these when it was saved. Its hash is compared instead, so a project
+    // stays readable when a later engine becomes stricter.
+    if !e.world.replaying {
+        // An undo only brings back what passed them before.
+        if undo_to is .None {
+            check_changes(mut e.world, changes)?
+            warn_relative(mut e.world, changes)
+        }
+        crossing = warn_crossings(mut e.world, changes)
+        let own: Set<u32> = Set.new()
+        for c in changes { own.insert(c.slot) }
+        for i in e.world.scene.recent { if e.world.scene.used[i.to_u64()] && !own.contains(i) { followers.push(i) } }
+        followers.sort()
+    }
+    Staged { changes: move changes, ops, undo_to, evaluated, stored_bytes: stored, warnings: e.world.warnings.clone(), followers: move followers, crossing }
 }
 
 /// Starts a run and returns how many operations it has. Then call `step` for each, and `finish`.
@@ -197,14 +276,34 @@ pub fn Engine.stage_undo(mut e: Engine, to: u64) -> Staged fails { Fault } {
     }
 }
 
-/// Keeps what was staged as a new revision and returns its number. A run that changed nothing makes none.
+/// Keeps what was staged as a new revision and returns its number. A run that changed nothing makes
+/// none, and is taken back: it can still have used up handles, by making objects and deleting them,
+/// and since it is not in the journal the next run would then get different ones after a restart.
 pub fn Engine.commit(mut e: Engine, move s: Staged, label: str) -> u64 {
-    if !s.changes.is_empty() {
-        e.revs.push(Revision { label: label.clone(), ops: s.ops, undo_to: s.undo_to, hash: e.world.scene.hash, changes: s.changes.clone() })
-        e.notice = ""
+    if s.changes.is_empty() {
+        e.world.abort()
+        return e.revision()
     }
+    e.revs.push(Revision { label: label.clone(), ops: s.ops, undo_to: s.undo_to, hash: e.world.scene.hash, changes: s.changes.clone(), run_id: "" })
+    e.notice = ""
     e.world.begin()
     e.revision()
+}
+
+/// The revision a request made, if it made one.
+pub fn Engine.find_run(e: Engine, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for back in 0..e.revs.len() {
+        let i = e.revs.len() - 1 - back
+        if e.revs[i].run_id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Records which request made the newest revision.
+pub fn Engine.name_run(mut e: Engine, id: str) {
+    let last = e.revs.len() - 1
+    e.revs[last].run_id = id.clone()
 }
 
 pub fn Engine.abort(mut e: Engine) { e.world.abort() }

@@ -6,7 +6,7 @@
 namespace bb
 
 /// What the engine said when it started.
-struct Ready { ok: bool, reason: str, revision: u64, hash: str, last_req: str, stopped_req: str, stopped_op: u64, stopped_name: str }
+struct Ready { ok: bool, reason: str, revision: u64, hash: str, last_req: str, notice: str, asked_revision: u64, asked_hash: str, stopped_req: str, stopped_op: u64, stopped_name: str }
 
 /// A request that has been read but not answered.
 struct Pending { line: Vec<u8>, req: str, sent: u64 }
@@ -35,7 +35,7 @@ priv fn hear(mut child: std.sys.IoChild, mut lines: Lines) -> Option<Vec<u8>> {
 }
 
 priv fn read_ready(line: Option<Vec<u8>>) -> Ready {
-    let r = Ready { ok: false, reason: "it stopped before it was ready", revision: 0, hash: "", last_req: "", stopped_req: "", stopped_op: 0, stopped_name: "" }
+    let r = Ready { ok: false, reason: "it stopped before it was ready", revision: 0, hash: "", last_req: "", notice: "", asked_revision: 0, asked_hash: "", stopped_req: "", stopped_op: 0, stopped_name: "" }
     let .Some(bytes) = line else { return r }
     let v = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => return r }
     if v.get_view("error") is .Some(e) {
@@ -48,6 +48,9 @@ priv fn read_ready(line: Option<Vec<u8>>) -> Ready {
     r.revision = count_of(v, "revision")
     r.hash = text_of(v, "scene_hash")
     r.last_req = text_of(v, "last_req")
+    r.notice = text_of(v, "notice")
+    r.asked_revision = count_of(v, "asked_revision")
+    r.asked_hash = text_of(v, "asked_hash")
     r.stopped_req = text_of(v, "stopped_req")
     r.stopped_op = count_of(v, "stopped_op")
     r.stopped_name = text_of(v, "stopped_name")
@@ -69,25 +72,53 @@ priv fn answer(line: [u8], json: str, failed: bool, why: str) -> bool needs { st
     send(out)
 }
 
+/// The answer for a request that was saved although its reply never came.
+priv fn answer_saved(line: [u8], revision: u64, hash: str, notice: str) needs { std.sys.Stdio } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("status", "committed")
+    w.field_u64("revision", revision)
+    w.field_str("scene_hash", hash)
+    w.field_str("notice", notice)
+    w.end_object()
+    let _ = answer(line, w.finish(), false, "")
+}
+
+/// Answers the open request when no engine can be started, by looking in the journal for it.
+priv fn answer_without_engine(p: Pending, dir: str, why: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let found: Saved = if p.req.is_empty() { .No } else { find_saved(dir, p.req) }
+    let f = Fault { code: .EngineStopped, message: "", hint: "Any next request tries to start the engine again." }
+    match found {
+        .Yes { revision, hash } => {
+            answer_saved(p.line, revision, hash, "This run is saved, but the engine stopped before it could reply and cannot start again: $why. Do not run it again. Once the project opens, history list shows it with run_id ${p.req}.")
+            return
+        }
+        .No => { f.message = "The engine could not start: $why. Nothing from this request was saved." }
+        .Unknown => {
+            f.message = "The engine stopped during this request and could not start again: $why. The journal could not be read either, so it is not known whether this request was saved. It may be."
+            f.hint = "Do not simply run it again. Once the project opens, look for run_id ${p.req} in history list: if it is there, the run was saved."
+        }
+    }
+    let _ = answer(p.line, fault_json(f), true, f.message)
+}
+
 /// Decides what became of the request that was open when the engine stopped. True if it was answered;
-/// false if it is safe to send again.
-priv fn resolve_pending(p: Pending, r: Ready) -> bool needs { std.sys.Stdio } {
-    if !p.req.is_empty() && r.last_req == p.req {
-        let w = std.json.Writer.new()
-        w.begin_object()
-        w.field_str("status", "committed")
-        w.field_u64("revision", r.revision)
-        w.field_str("scene_hash", r.hash)
-        w.field_str("notice", "The engine stopped after saving this and before it could reply. It was restarted and the change is in the scene. Do not run it again; use history or query to see it.")
-        w.end_object()
-        let _ = answer(p.line, w.finish(), false, "")
+/// false if it is safe to send again. `ours` is false when another program changed the project meanwhile.
+priv fn resolve_pending(p: Pending, r: Ready, ours: bool) -> bool needs { std.sys.Stdio } {
+    if r.asked_revision > 0 {
+        answer_saved(p.line, r.asked_revision, r.asked_hash, "The engine stopped after saving this and before it could reply. It was restarted and the change is in the scene. Do not run it again; use history or query to see it. ${r.notice}")
+        return true
+    }
+    if !ours {
+        let f = Fault { code: .EngineStopped, message: "The engine stopped before this request was done, and another program changed the project before it was running again. Nothing from this request was saved.", hint: "The scene is now at revision ${r.revision}. Look at history before deciding whether to send this again." }
+        let _ = answer(p.line, fault_json(f), true, f.message)
         return true
     }
     if !p.req.is_empty() && r.stopped_req == p.req {
         let f = Fault {
             code: .EngineStopped
             message: "The engine crashed while running this. It was restarted with everything saved before; nothing from this request was applied."
-            hint: "This is a bug in the engine. The scene is at revision ${r.revision}. Try the operations before this one separately, or do it another way. If the request exported a file, that file may exist."
+            hint: "This is a bug in the engine. The scene is at revision ${r.revision}. Try the operations before this one separately, or do it another way. If the request only exported a file, that file may exist."
             op_index: .Some(r.stopped_op)
             op_name: r.stopped_name.clone()
         }
@@ -121,19 +152,32 @@ priv fn next_request(mut lines: Lines) -> Option<Vec<u8>> needs { std.sys.Stdio 
     }
 }
 
-priv fn start_engine(dir: str, out: str, crash: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_engine(dir: str, out: str, asked: str, crash: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut cmd, "engine")
     std.sys.arg(mut cmd, dir)
     std.sys.arg(mut cmd, out)
+    if !asked.is_empty() { std.sys.arg(mut cmd, asked) }
     if !crash.is_empty() { std.sys.arg(mut cmd, crash) }
     let how = std.sys.SpawnOptions.piped()
     how.stderr = .Inherit
     std.sys.spawn_io(cmd, how)?
 }
 
+/// Starts an engine and waits until it has opened the project.
+priv fn launch(dir: str, out: str, asked: str, crash: str) -> (std.sys.IoChild, Lines, Ready) needs { std.sys.Process } fails { Fault } {
+    let child = start_engine(dir, out, asked, crash) catch { e => fail fault(.EngineStopped, "its process could not be started (${e.kind.message()})") }
+    let replies = Lines.new(MAX_LINE * 16)
+    let ready = read_ready(hear(mut child, mut replies))
+    if !ready.ok {
+        child.abort()
+        fail fault(.EngineStopped, ready.reason)
+    }
+    (move child, move replies, move ready)
+}
+
 /// Serves until the agent closes the connection.
-pub fn supervise(dir: str, out: str, crash: str) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Random } {
+pub fn supervise(dir: str, out: str, crash: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Random } {
     let token = std.enc.hex_str(std.sys.Random.bytes(8) catch { std.os.Errno { .. } => {
         say("no random numbers available")
         return 1u8
@@ -141,33 +185,29 @@ pub fn supervise(dir: str, out: str, crash: str) -> u8 needs { std.sys.Stdio, st
     let input = Lines.new(MAX_LINE)
     let pending = Pending { line: [], req: "", sent: 0 }
     let count: u64 = 0
-    let first = true
+    let use_crash: str = crash.clone()
+    // The last saved request this server knows of, to notice that another program saved something.
+    let seen: str = ""
     // One turn of this loop is the life of one engine process.
     loop {
-        let child = start_engine(dir, out, if first { crash } else { "" }) catch {
-            e => {
-                say("cannot start the engine: ${e.kind.message()}")
-                return 1u8
+        let started = try { launch(dir, out, pending.req, use_crash)? } catch {
+            Fault { message, .. } => {
+                say("the engine could not start: $message")
+                if !pending.line.is_empty() { answer_without_engine(pending, dir, message) }
+                // Wait for a request before trying again, so that a lasting problem does not spin.
+                let .Some(line) = next_request(mut input) else { return 1u8 }
+                pending = Pending { line, req: "", sent: 0 }
+                use_crash = ""
+                continue
             }
         }
-        let replies = Lines.new(MAX_LINE * 16)
-        let ready = read_ready(hear(mut child, mut replies))
-        if !ready.ok {
-            child.abort()
-            say("the engine could not start: ${ready.reason}")
-            if !pending.line.is_empty() {
-                let f = Fault { code: .EngineStopped, message: "The engine could not start: ${ready.reason}." }
-                let _ = answer(pending.line, fault_json(f), true, f.message)
-            }
-            // Wait for a request before trying again, so that a lasting problem does not spin.
-            let .Some(line) = next_request(mut input) else { return 1u8 }
-            pending = Pending { line, req: "", sent: 0 }
-            first = false
-            continue
-        }
-        first = false
+        use_crash = ""
+        let (child, replies, ready) = move started
+        let ours = ready.last_req == seen || ready.last_req.starts_with(token)
+        seen = ready.last_req.clone()
         say("engine running, process ${child.pid()}, revision ${ready.revision}")
-        if !pending.line.is_empty() && resolve_pending(pending, ready) { pending.line.clear() }
+        if !ready.notice.is_empty() { say(ready.notice) }
+        if !pending.line.is_empty() && resolve_pending(pending, ready, ours || pending.sent == 0) { pending.line.clear() }
         let alive = true
         while alive {
             if pending.line.is_empty() {

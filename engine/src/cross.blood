@@ -1,0 +1,314 @@
+/// Finds places where a surface touches or passes through itself.
+///
+/// Two triangles of a sound solid meet only in the corners they share. Anything more is counted. The
+/// answer is exact for the stored 64-bit positions: every decision is the sign of a determinant,
+/// worked out in ordinary arithmetic when the rounding error cannot change it and exactly when it can.
+/// The method for exact sums is from J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and
+/// Fast Robust Geometric Predicates" (1997); the code is our own.
+namespace bb
+
+/// Counting stops here: past this the exact number helps nobody.
+pub const MAX_CROSSINGS: u64 = 1000
+
+/// Adds `b` to an exact sum, kept as parts of growing size that do not overlap.
+priv fn grow(mut sum: Vec<f64>, b: f64) {
+    let q = b
+    let kept: u64 = 0
+    for i in 0..sum.len() {
+        let e = sum[i]
+        let s = q + e
+        let bb = s - q
+        let err = (q - (s - bb)) + (e - bb)
+        q = s
+        if err != 0.0 {
+            sum[kept] = err
+            kept += 1
+        }
+    }
+    sum.truncate(kept)
+    if q != 0.0 { sum.push(q) }
+}
+
+/// Adds `x * y * z`, exactly.
+priv fn grow_product(mut sum: Vec<f64>, x: f64, y: f64, z: f64) {
+    let p = x * y
+    let e = std.f64.fma(x, y, 0.0 - p)
+    let pz = p * z
+    grow(mut sum, std.f64.fma(p, z, 0.0 - pz))
+    grow(mut sum, pz)
+    if e != 0.0 {
+        let ez = e * z
+        grow(mut sum, std.f64.fma(e, z, 0.0 - ez))
+        grow(mut sum, ez)
+    }
+}
+
+priv fn sign_of(sum: Vec<f64>) -> i32 {
+    // The last part is larger than all the others together.
+    if sum.is_empty() { 0 } else if sum[sum.len() - 1] > 0.0 { 1 } else { -1 }
+}
+
+/// What `a - b` loses to rounding.
+priv fn lost(a: f64, b: f64) -> f64 {
+    let x = a - b
+    let bv = a - x
+    let av = x + bv
+    (a - av) + (bv - b)
+}
+
+/// Adds a product of three differences, each given as its rounded value and what rounding lost.
+priv fn grow_diffs(mut sum: Vec<f64>, x: (f64, f64), y: (f64, f64), z: (f64, f64)) {
+    for i in 0..8 {
+        let a = if i % 2 == 0 { x.0 } else { x.1 }
+        let b = if (i / 2) % 2 == 0 { y.0 } else { y.1 }
+        let c = if i / 4 == 0 { z.0 } else { z.1 }
+        if a != 0.0 && b != 0.0 && c != 0.0 { grow_product(mut sum, a, b, c) }
+    }
+}
+
+priv fn diff(a: f64, b: f64) -> (f64, f64) { (a - b, lost(a, b)) }
+
+priv fn minus(x: (f64, f64)) -> (f64, f64) { (0.0 - x.0, 0.0 - x.1) }
+
+/// The exact answer to `side`, whatever the rounding.
+pub fn side_exact(a: V3, b: V3, c: V3, d: V3) -> i32 {
+    let ax = diff(a.x, d.x)
+    let ay = diff(a.y, d.y)
+    let az = diff(a.z, d.z)
+    let bx = diff(b.x, d.x)
+    let by = diff(b.y, d.y)
+    let bz = diff(b.z, d.z)
+    let cx = diff(c.x, d.x)
+    let cy = diff(c.y, d.y)
+    let cz = diff(c.z, d.z)
+    let sum: Vec<f64> = []
+    grow_diffs(mut sum, az, bx, cy)
+    grow_diffs(mut sum, minus(az), cx, by)
+    grow_diffs(mut sum, bz, cx, ay)
+    grow_diffs(mut sum, minus(bz), ax, cy)
+    grow_diffs(mut sum, cz, ax, by)
+    grow_diffs(mut sum, minus(cz), bx, ay)
+    sign_of(sum)
+}
+
+/// Which side of the plane through `a`, `b` and `c` the point `d` is on: 1, -1, or 0 for exactly on it.
+pub fn side(a: V3, b: V3, c: V3, d: V3) -> i32 {
+    if (a.x == b.x && b.x == c.x && c.x == d.x) || (a.y == b.y && b.y == c.y && c.y == d.y) || (a.z == b.z && b.z == c.z && c.z == d.z) { return 0 }
+    let p = a.sub(d)
+    let q = b.sub(d)
+    let r = c.sub(d)
+    let m1 = q.x * r.y
+    let m2 = r.x * q.y
+    let m3 = r.x * p.y
+    let m4 = p.x * r.y
+    let m5 = p.x * q.y
+    let m6 = q.x * p.y
+    let det = p.z * (m1 - m2) + q.z * (m3 - m4) + r.z * (m5 - m6)
+    let size = (m1.abs() + m2.abs()) * p.z.abs() + (m3.abs() + m4.abs()) * q.z.abs() + (m5.abs() + m6.abs()) * r.z.abs()
+    let limit = 7.771561172376103e-16 * size
+    if det > limit { 1 } else if 0.0 - det > limit { -1 } else { side_exact(a, b, c, d) }
+}
+
+/// A point seen along one axis.
+priv fn flat(p: V3, axis: u64) -> (f64, f64) { if axis == 0 { (p.y, p.z) } else if axis == 1 { (p.z, p.x) } else { (p.x, p.y) } }
+
+/// Which way the turn a, b, c goes, seen along an axis: 1, -1, or 0 for a straight line.
+priv fn turn(pa: V3, pb: V3, pc: V3, axis: u64) -> i32 {
+    let a = flat(pa, axis)
+    let b = flat(pb, axis)
+    let c = flat(pc, axis)
+    let l = (a.0 - c.0) * (b.1 - c.1)
+    let r = (a.1 - c.1) * (b.0 - c.0)
+    let det = l - r
+    let limit = 3.3306690738754716e-16 * (l.abs() + r.abs())
+    if det > limit { return 1 }
+    if 0.0 - det > limit { return -1 }
+    let sum: Vec<f64> = []
+    let one = (1.0f64, 0.0f64)
+    grow_diffs(mut sum, diff(a.0, c.0), diff(b.1, c.1), one)
+    grow_diffs(mut sum, minus(diff(a.1, c.1)), diff(b.0, c.0), one)
+    sign_of(sum)
+}
+
+/// Whether `p`, known to be on the line through `a` and `b`, lies between them.
+priv fn between(a: V3, b: V3, p: V3) -> bool {
+    p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y) && p.z >= a.z.min(b.z) && p.z <= a.z.max(b.z)
+}
+
+/// Whether two segments in one plane meet, ends included.
+priv fn segments_meet(p: V3, q: V3, a: V3, b: V3, axis: u64) -> bool {
+    let s1 = turn(p, q, a, axis)
+    let s2 = turn(p, q, b, axis)
+    let s3 = turn(a, b, p, axis)
+    let s4 = turn(a, b, q, axis)
+    if s1 * s2 < 0 && s3 * s4 < 0 { return true }
+    (s1 == 0 && between(p, q, a)) || (s2 == 0 && between(p, q, b)) || (s3 == 0 && between(a, b, p)) || (s4 == 0 && between(a, b, q))
+}
+
+/// Whether a segment and a triangle have any point in common.
+pub fn segment_meets(p: V3, q: V3, a: V3, b: V3, c: V3) -> bool {
+    let sp = side(a, b, c, p)
+    let sq = side(a, b, c, q)
+    if sp * sq > 0 { return false }
+    if sp == 0 && sq == 0 {
+        let axis: u64 = 3
+        for k in 0..3 { if axis == 3 && turn(a, b, c, k) != 0 { axis = k } }
+        // A triangle without area; that is a fault of its own and is counted elsewhere.
+        if axis == 3 { return false }
+        if segments_meet(p, q, a, b, axis) || segments_meet(p, q, b, c, axis) || segments_meet(p, q, c, a, axis) { return true }
+        let t = turn(a, b, c, axis)
+        return turn(a, b, p, axis) == t && turn(b, c, p, axis) == t && turn(c, a, p, axis) == t
+    }
+    let s1 = side(p, q, a, b)
+    let s2 = side(p, q, b, c)
+    let s3 = side(p, q, c, a)
+    (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)
+}
+
+/// Whether two triangles meet anywhere other than in the corners they share. Corners are given as
+/// numbers, equal for equal positions.
+pub fn triangles_cross(d: MeshData, s: [u32; 3], t: [u32; 3]) -> bool {
+    let si: u64 = 3
+    let ti: u64 = 3
+    let shared: u64 = 0
+    for i in 0..3 {
+        for j in 0..3 {
+            if s[i] == t[j] {
+                shared += 1
+                si = i
+                ti = j
+            }
+        }
+    }
+    if shared >= 3 { return true }
+    let a = [d.point(s[0]), d.point(s[1]), d.point(s[2])]
+    let b = [d.point(t[0]), d.point(t[1]), d.point(t[2])]
+    if shared == 2 {
+        // Folded flat onto each other, or fine.
+        let i: u64 = 0
+        let j: u64 = 0
+        for k in 0..3 {
+            if s[k] != t[0] && s[k] != t[1] && s[k] != t[2] { i = k }
+            if t[k] != s[0] && t[k] != s[1] && t[k] != s[2] { j = k }
+        }
+        let p = a[(i + 1) % 3]
+        let q = a[(i + 2) % 3]
+        if side(p, q, a[i], b[j]) != 0 { return false }
+        for k in 0..3 {
+            let t1 = turn(p, q, a[i], k)
+            if t1 != 0 { return turn(p, q, b[j], k) == t1 }
+        }
+        return false
+    }
+    if shared == 1 {
+        // Leaving the shared corner, the common part must run out through an opposite edge.
+        return segment_meets(a[(si + 1) % 3], a[(si + 2) % 3], b[0], b[1], b[2]) || segment_meets(b[(ti + 1) % 3], b[(ti + 2) % 3], a[0], a[1], a[2])
+    }
+    for k in 0..3 {
+        if segment_meets(a[k], a[(k + 1) % 3], b[0], b[1], b[2]) || segment_meets(b[k], b[(k + 1) % 3], a[0], a[1], a[2]) { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Bounds { lo: V3, hi: V3 }
+
+priv fn Bounds.meets(a: Bounds, b: Bounds) -> bool {
+    a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y && a.lo.z <= b.hi.z && b.lo.z <= a.hi.z
+}
+
+priv fn nowhere() -> Bounds {
+    let i = std.f64.INFINITY
+    Bounds { lo: v3(i, i, i), hi: v3(0.0 - i, 0.0 - i, 0.0 - i) }
+}
+
+/// Spreads the low 10 bits of `x` so that two more numbers fit between them.
+priv fn spread(x: u64) -> u64 {
+    let v = x & 1023
+    v = (v | (v << 16)) & 0x30000ff
+    v = (v | (v << 8)) & 0x300f00f
+    v = (v | (v << 4)) & 0x30c30c3
+    (v | (v << 2)) & 0x9249249
+}
+
+const LEAF: u64 = 4
+
+/// Counts pairs of triangles that touch or cross where they should not, up to `MAX_CROSSINGS`.
+/// `.None` when a face cannot be split into triangles, so nothing can be said.
+pub fn count_crossings(d: MeshData) -> Option<u64> {
+    let at = weld(d.pos)
+    let tris: Vec<[u32; 3]> = []
+    let face: Vec<u32> = []
+    let part: Vec<u32> = []
+    for f in 0..d.faces() {
+        part.clear()
+        if !d.triangulate(f, mut part) { return .None }
+        for k in 0..(part.len() / 3) {
+            tris.push([at[d.corner[part[k * 3].to_u64()].to_u64()], at[d.corner[part[k * 3 + 1].to_u64()].to_u64()], at[d.corner[part[k * 3 + 2].to_u64()].to_u64()]])
+            face.push(f.to_u32())
+        }
+    }
+    let n = tris.len()
+    if n < 2 { return .Some(0) }
+    let boxes: Vec<Bounds> = Vec.with_capacity(n)
+    let all = nowhere()
+    for t in tris {
+        let p = d.point(t[0])
+        let q = d.point(t[1])
+        let r = d.point(t[2])
+        let b = Bounds { lo: p.lower(q).lower(r), hi: p.upper(q).upper(r) }
+        all = Bounds { lo: all.lo.lower(b.lo), hi: all.hi.upper(b.hi) }
+        boxes.push(b)
+    }
+    // Neighbours in space become neighbours in the list; then a balanced tree of boxes over the list.
+    let size = all.hi.sub(all.lo)
+    let k = 1023.0 / size.x.max(size.y).max(size.z).max(1e-300)
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let m = boxes[i].lo.add(boxes[i].hi).times(0.5).sub(all.lo).times(k)
+        order.push(((spread(m.x.to_u64()) << 2 | spread(m.y.to_u64()) << 1 | spread(m.z.to_u64())) << 32) | i)
+    }
+    let keys = order.slice_mut(0, n)
+    std.slice.sort_u64(mut keys)
+    let leaves: u64 = 1
+    while leaves * LEAF < n { leaves *= 2 }
+    let tree: Vec<Bounds> = Vec.filled(leaves * 2, nowhere())
+    for i in 0..n {
+        let b = boxes[order[i] & 0xffff_ffff]
+        let node = leaves + i / LEAF
+        tree[node] = Bounds { lo: tree[node].lo.lower(b.lo), hi: tree[node].hi.upper(b.hi) }
+    }
+    for back in 1..leaves {
+        let i = leaves - back
+        tree[i] = Bounds { lo: tree[i * 2].lo.lower(tree[i * 2 + 1].lo), hi: tree[i * 2].hi.upper(tree[i * 2 + 1].hi) }
+    }
+    let found: u64 = 0
+    let todo: Vec<(u64, u64)> = []
+    for i in 0..n {
+        let s = order[i] & 0xffff_ffff
+        let b = boxes[s]
+        todo.push((1, leaves))
+        while todo.try_pop() is .Some(top) {
+            let node = top.0
+            let width = top.1
+            // This node covers list places up to here; earlier ones have already looked at this one.
+            let end = ((node + 1) * width - leaves) * LEAF
+            if end <= i + 1 || !tree[node].meets(b) { continue }
+            if width > 1 {
+                todo.push((node * 2, width / 2))
+                todo.push((node * 2 + 1, width / 2))
+                continue
+            }
+            for j in std.num.max(end - LEAF, i + 1)..std.num.min(end, n) {
+                let t = order[j] & 0xffff_ffff
+                // Triangles of one face were split from a convex outline and cannot cross.
+                if face[s] == face[t] || !boxes[t].meets(b) { continue }
+                if triangles_cross(d, tris[s], tris[t]) {
+                    found += 1
+                    if found >= MAX_CROSSINGS { return .Some(found) }
+                }
+            }
+        }
+    }
+    .Some(found)
+}

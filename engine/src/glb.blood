@@ -3,9 +3,15 @@
 /// it in the file. Normals are left out: the specification then asks readers for flat shading.
 namespace bb
 
-pub struct Glb { pub bytes: Vec<u8>, pub tris: u64 }
+pub struct Glb {
+    pub bytes: Vec<u8>
+    pub tris: u64
+    /// The furthest any point moves by rounding to 32 bits, in metres in the scene, and whose it is.
+    pub off: f64
+    pub off_name: str
+}
 
-priv struct MeshPart { positions: u64, verts: u64, indices: u64, count: u64, lo: [f32; 3], hi: [f32; 3] }
+priv struct MeshPart { positions: u64, verts: u64, indices: u64, count: u64, lo: [f32; 3], hi: [f32; 3], off: f64 }
 
 priv fn distinct(pos: Vec<f64>) -> u64 {
     let at = weld(pos)
@@ -19,11 +25,13 @@ priv fn put_mesh(mut bin: std.bytes.Bytes, d: MeshData, user: str) -> MeshPart f
     let at = bin.len()
     let lo: [f32; 3] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY]
     let hi: [f32; 3] = [std.f32.NEG_INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
+    let off: f64 = 0.0
     let rounded: Vec<f64> = Vec.with_capacity(d.pos.len())
     bin.reserve(d.pos.len() * 4 + d.corner.len() * 8)
     for v in 0..d.verts() {
         let p = d.point(v.to_u32())
         let q: [f32; 3] = [p.x.to_f32() + 0.0f32, p.z.to_f32() + 0.0f32, (0.0 - p.y).to_f32() + 0.0f32]
+        off = off.max(v3(q[0].to_f64() - p.x, q[1].to_f64() - p.z, q[2].to_f64() + p.y).length())
         for k in 0..3 {
             lo[k] = lo[k].min(q[k])
             hi[k] = hi[k].max(q[k])
@@ -45,7 +53,7 @@ priv fn put_mesh(mut bin: std.bytes.Bytes, d: MeshData, user: str) -> MeshPart f
         for c in tri { bin.push_u32_le(d.corner[c.to_u64()]) }
         count += tri.len()
     }
-    MeshPart { positions: at, verts: d.verts(), indices: from, count, lo, hi }
+    MeshPart { positions: at, verts: d.verts(), indices: from, count, lo, hi, off }
 }
 
 priv fn put_view(mut w: std.json.Writer, at: u64, len: u64, target: u64) {
@@ -89,6 +97,8 @@ pub fn write_glb(world: World) -> Glb fails { Fault } {
     let node_of: Vec<u64> = Vec.filled(s.used.len(), 0)
     let nodes: u64 = 0
     let tris: u64 = 0
+    let off: f64 = 0.0
+    let off_name: str = ""
     for k in 0..s.used.len() {
         if !s.used[k] { continue }
         node_of[k] = nodes
@@ -100,7 +110,14 @@ pub fn write_glb(world: World) -> Glb fails { Fault } {
             parts.push(move part)
             if bin.len() > 4_000_000_000 { fail fault(.LimitReached, "the .glb file would be larger than the format allows") }
         }
-        tris += parts[part_of.lookup(o.mesh) ?? 0].count / 3
+        let part = part_of.lookup(o.mesh) ?? 0
+        tris += parts[part].count / 3
+        let m = s.derived[k].world
+        let here = parts[part].off * m.cx.length().max(m.cy.length()).max(m.cz.length())
+        if here > off {
+            off = here
+            off_name = o.name.clone()
+        }
     }
 
     let w = std.json.Writer.new()
@@ -195,5 +212,5 @@ pub fn write_glb(world: World) -> Glb fails { Fault } {
     out.push_u32_le(bin.len().to_u32())
     out.push_u32_le(0x004e4942)
     out.push_bytes(bin)
-    Glb { bytes: std.bytes.Bytes.into_vec(move out), tris }
+    Glb { bytes: std.bytes.Bytes.into_vec(move out), tris, off, off_name }
 }

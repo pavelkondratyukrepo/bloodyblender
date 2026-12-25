@@ -108,6 +108,17 @@ pub fn M34.vector(m: M34, p: V3) -> V3 { m.cx.times(p.x).add(m.cy.times(p.y)).ad
 pub fn M34.point(m: M34, p: V3) -> V3 { m.vector(p).add(m.t) }
 
 /// `a.mul(b)` applies `b` first.
+/// How thick a box of this size is once transformed: the smallest distance between two opposite sides.
+/// Zero when the transform flattens it.
+pub fn M34.thinnest(m: M34, size: V3) -> f64 {
+    let whole = m.det().abs()
+    let x = size.x * whole / m.cy.cross(m.cz).length()
+    let y = size.y * whole / m.cz.cross(m.cx).length()
+    let z = size.z * whole / m.cx.cross(m.cy).length()
+    // A side of no size divides zero by zero; that is as flat as it gets.
+    if x > 0.0 && y > 0.0 && z > 0.0 { x.min(y).min(z) } else { 0.0 }
+}
+
 pub fn M34.mul(a: M34, b: M34) -> M34 {
     M34 { cx: a.vector(b.cx), cy: a.vector(b.cy), cz: a.vector(b.cz), t: a.point(b.t) }
 }

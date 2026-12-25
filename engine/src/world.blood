@@ -6,7 +6,7 @@ namespace bb
 pub struct Touch { pub slot: u32, pub gen: u32, pub object: Option<Object> }
 
 /// A file to write once the run has passed every check.
-pub struct PendingFile { pub name: str, pub overwrite: bool, pub bytes: Vec<u8>, pub tris: u64 }
+pub struct PendingFile { pub name: str, pub overwrite: bool, pub bytes: Vec<u8>, pub tris: u64, pub off: f64 }
 
 pub struct World {
     pub store: Store
@@ -62,7 +62,7 @@ pub fn World.abort(mut w: World) {
     w.begin()
 }
 
-priv fn World.warn(mut w: World, text: str) { if w.warnings.len() < 20 { w.warnings.push(text.clone()) } }
+pub fn World.warn(mut w: World, text: str) { w.warnings.push(text.clone()) }
 
 priv fn World.create(mut w: World, move o: Object) -> u32 fails { Fault } {
     if w.scene.count >= MAX_OBJECTS { fail fault(.LimitReached, "a scene holds at most $MAX_OBJECTS objects") }
@@ -179,8 +179,8 @@ priv fn do_radial_array(mut w: World, a: Args) fails { Fault } {
             o.name = "${first.name}.$digits"
             if w.scene.by_name(o.name).is_none() { break }
         }
-        if o.name.len() > MAX_NAME {
-            fail Fault { code: .BadName, message: "copies of '${first.name}' would have names over $MAX_NAME bytes", param: "target", hint: "use an original with a shorter name" }
+        if std.text.char_count(o.name) > MAX_NAME {
+            fail Fault { code: .BadName, message: "copies of '${first.name}' would have names over $MAX_NAME characters", param: "target", hint: "use an original with a shorter name" }
         }
         let m = M34.from_parts(v3(0.0, 0.0, 0.0), turn, v3(1.0, 1.0, 1.0))
         o.loc = center.add(m.vector(arm))
@@ -224,7 +224,10 @@ pub fn World.apply(mut w: World, def: OpDef, a: Args) fails { Fault } {
         .ExportGlb => {
             if w.replaying { return }
             let made = write_glb(w)?
-            w.file = .Some(PendingFile { name: a.text("file")?, overwrite: a.flag("overwrite")?, tris: made.tris, bytes: made.bytes })
+            w.file = .Some(PendingFile { name: a.text("file")?, overwrite: a.flag("overwrite")?, tris: made.tris, bytes: made.bytes, off: made.off })
+            if made.off > 0.00001 {
+                w.warn("rounding to the 32-bit numbers .glb uses moves points of '${made.off_name}' by up to ${tidy_size(made.off)} m; details near that size will be wrong in the file")
+            }
         }
     }
     if w.store.bytes > MAX_STORE { fail fault(.LimitReached, "the scene and its history would need more than ${MAX_STORE / 1048576} MiB") }
@@ -236,4 +239,13 @@ pub fn World.report(mut w: World, mesh: u32) -> Report {
     let r = check_mesh(w.store.load(mesh))
     w.store.meshes[mesh.to_u64()].report = .Some(r)
     r
+}
+
+/// Pairs of triangles that touch or cross where they should not, counted once per mesh and then
+/// remembered. `.None` when a face cannot be split into triangles.
+pub fn World.crossings(mut w: World, mesh: u32) -> Option<u64> {
+    if w.store.meshes[mesh.to_u64()].crossings is .Some(n) { return .Some(n) }
+    let n = count_crossings(w.store.load(mesh))
+    w.store.meshes[mesh.to_u64()].crossings = n
+    n
 }

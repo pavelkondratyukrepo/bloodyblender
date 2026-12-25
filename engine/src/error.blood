@@ -121,7 +121,8 @@ pub fn did_you_mean(given: str, options: Vec<str>) -> str {
     let best: str = ""
     let score: u64 = 1 + given.len() / 3
     for o in options {
-        if o.len() > 64 { continue }
+        // Names differing this much in length cannot be close enough; skipping them keeps big scenes fast.
+        if o.len() > 64 || o.len() > given.len() + score || given.len() > o.len() + score { continue }
         let n = distance(given, o)
         if n <= score && (best.is_empty() || n < score) {
             score = n

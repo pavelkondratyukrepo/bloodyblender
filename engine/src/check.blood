@@ -49,6 +49,7 @@ pub fn Report.faults(r: Report, how: Strictness) -> Vec<str> {
     if r.winding_faults > 0 { out.push("${r.winding_faults} edges between faces with opposite winding") }
     if r.pinched_verts > 0 { out.push("${r.pinched_verts} vertices where the surface only touches at a point") }
     if r.degenerate_faces > 0 { out.push("${r.degenerate_faces} faces with no area") }
+    if r.doubled_verts > 0 { out.push("${r.doubled_verts} doubled vertices (another one is at the same place)") }
     if how == .Closed && r.is_closed() && !(r.volume > 0.0) { out.push("inside out (volume ${r.volume})") }
     out
 }

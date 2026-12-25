@@ -1,0 +1,91 @@
+/// The server's request handling and files, without the two processes around them. `mcp_test.py` drives
+/// the real program; these cover the same rules one level down.
+namespace bb
+
+/// Sends one tool call and returns the structured part of the reply.
+priv fn ask(mut s: Session, mut disk: Disk, req: str, tool: str, args: str) -> std.json.Value needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    handle_line(mut s, mut disk, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"), req, mut out)
+    let v = std.json.Value.parse_bytes(out) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let .Some(r) = v.get_view("result") else { return std.json.Value.Null }
+    let .Some(c) = r.get_view("structuredContent") else { return std.json.Value.Null }
+    c.to_owned()
+}
+
+priv fn error_of(v: std.json.Value) -> str { if v.get_view("error") is .Some(e) { text_of(e, "code") } else { "" } }
+
+priv fn session_with(move crash: Crash) -> Session { Session { engine: Engine.new(), crash: move crash, last_req: "" } }
+
+priv fn in_folder(name: str, body: (str) -> ()) needs { std.sys.Fs, std.sys.Env } {
+    let dir = std.path.join(std.sys.temp_dir(), "bloody-unit-$name-${std.perf.now_ns()}")
+    body(dir)
+    std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => () }
+}
+
+/// Opens a folder as a restarted engine would and returns the scene hash and number of revisions.
+priv fn reopen(dir: str) -> (str, u64) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let (disk, bytes) = Disk.open(dir, dir)?
+    let s = session_with(Crash {})
+    let r = try { replay(mut s, bytes)? }
+    disk.close()
+    r?
+    (s.engine.world.scene.hash.hex(), s.engine.revision())
+}
+
+test "undo and run refuse when the revision is not the expected one" {
+    provide { std.sys.Host } {
+        in_folder("conflict") { dir =>
+            let (disk, _) = Disk.open(dir, dir) catch { Fault { .. } => { assert false; return } }
+            let s = session_with(Crash {})
+            for n in ["a", "b", "c"] { assert error_of(ask(mut s, mut disk, "1", "run", "{\"ops\":[{\"op\":\"add_box\",\"name\":\"$n\"}]}")) == "" }
+            for asked in [0u64, 1, 2] {
+                assert error_of(ask(mut s, mut disk, "2", "history", "{\"action\":\"undo\",\"revision\":1,\"if_revision\":$asked}")) == "revision_conflict"
+                assert s.engine.revision() == 3
+            }
+            assert error_of(ask(mut s, mut disk, "3", "history", "{\"action\":\"undo\",\"revision\":1,\"if_revision\":3}")) == ""
+            assert s.engine.revision() == 4 && s.engine.world.scene.count == 1
+            disk.close()
+        }
+    }
+}
+
+test "pages of a list join up without a gap or a repeat" {
+    provide { std.sys.Host } {
+        in_folder("pages") { dir =>
+            let (disk, _) = Disk.open(dir, dir) catch { Fault { .. } => { assert false; return } }
+            let s = session_with(Crash {})
+            for i in 0..7 { let _ = ask(mut s, mut disk, "1", "run", "{\"ops\":[{\"op\":\"add_box\",\"name\":\"n$i\"}]}") }
+            for size in 1..9 {
+                let at: u64 = 0
+                let seen: Vec<str> = []
+                for _ in 0..20 {
+                    let page = ask(mut s, mut disk, "2", "query", "{\"what\":\"list\",\"offset\":$at,\"limit\":$size}")
+                    if page.get_view("objects") is .Some(list) { for k in 0..list.len() { if list.at_view(k) is .Some(o) { seen.push(text_of(o, "name")) } } }
+                    if page.get_view("next_offset").is_none() { break }
+                    at = count_of(page, "next_offset")
+                }
+                assert std.text.join(seen, " ") == "n0 n1 n2 n3 n4 n5 n6"
+            }
+            disk.close()
+        }
+    }
+}
+
+test "a failed write to the journal leaves nothing behind" {
+    provide { std.sys.Host } {
+        in_folder("short") { dir =>
+            let (disk, _) = Disk.open(dir, dir) catch { Fault { .. } => { assert false; return } }
+            let s = session_with(Crash { kind: "short_journal", after: 2 })
+            assert error_of(ask(mut s, mut disk, "1", "run", r#"{"ops":[{"op":"add_box","name":"a"}]}"#)) == ""
+            let hash = s.engine.world.scene.hash.hex()
+            // The line that fails is longer than the next one, so anything left of it would show.
+            assert error_of(ask(mut s, mut disk, "2", "run", r#"{"ops":[{"op":"add_box","name":"a much longer name than the others have"},{"op":"add_box","name":"b"}]}"#)) == "write_failed"
+            assert s.engine.world.scene.hash.hex() == hash && s.engine.revision() == 1
+            assert error_of(ask(mut s, mut disk, "3", "run", r#"{"ops":[{"op":"add_box","name":"c"}]}"#)) == ""
+            hash = s.engine.world.scene.hash.hex()
+            disk.close()
+            let back = reopen(dir) catch { Fault { .. } => ("", 0u64) }
+            assert back == (hash, 2)
+        }
+    }
+}

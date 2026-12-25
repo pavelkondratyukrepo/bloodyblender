@@ -136,6 +136,7 @@ test "faults are found: hole, flipped face, inside out, pinch, extra face" {
     }
     let r = check_mesh(pinch)
     assert r.pinched_verts == 1 && r.open_edges == 0 && r.crowded_edges == 0
+    assert !r.is_closed() && r.faults(.Closed).any({ f => f.contains("touches at a point") })
 
     let extra = make_box(v3(1.0, 1.0, 1.0))
     extra.add_face([0u32, 1, 6], 0)
@@ -169,4 +170,11 @@ test "a concave face with five sides is refused, not split wrongly" {
     let tri: Vec<u32> = []
     assert !d.triangulate(0, mut tri)
     assert check_mesh(d).degenerate_faces == 1
+}
+
+test "vertices on top of each other are a fault" {
+    let d = make_box(v3(1.0, 1.0, 1.0))
+    d.add_vert(d.point(3))
+    let found = check_mesh(d).faults(.Closed)
+    assert found.any({ f => f.contains("doubled") })
 }

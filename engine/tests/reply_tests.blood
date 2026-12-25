@@ -5,3 +5,8 @@ test "sizes keep their digits however small they are" {
     assert tidy_size(1.2990381056766578e-6) == 1.299038106e-6
     assert tidy(90.00000000000001) == 90.0 && tidy(-1e-17).to_bits() == 0.0f64.to_bits()
 }
+
+test "sizes too small to scale are given as they are" {
+    for x in [1e-300f64, 3e-308, 5e-324, 1e-291] { assert tidy_size(x) == x && tidy_size(0.0 - x) == 0.0 - x }
+    assert tidy_size(1e300) == 1e300
+}

@@ -75,10 +75,31 @@ priv fn string(v: std.json.Value, param: str, allowed: str) -> str fails { Fault
     s
 }
 
+/// False for control characters, spaces other than the ordinary one, and characters that show nothing,
+/// so that two names that look the same are the same. The two joiners that some scripts and emoji need
+/// are allowed between other characters.
+priv fn all_visible(s: str) -> bool {
+    let at: u64 = 0
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        let next = at + c.len
+        let x: u32 = c.c
+        let joiner = x == 0x200c || x == 0x200d
+        if joiner && (at == 0 || next >= s.len()) { return false }
+        let hidden = x < 0x20 || (x >= 0x7f && x <= 0xa0) || x == 0xad || x == 0x34f || x == 0x61c || x == 0x115f || x == 0x1160
+            || x == 0x1680 || x == 0x17b4 || x == 0x17b5 || (x >= 0x180b && x <= 0x180f) || (x >= 0x2000 && x <= 0x200f && !joiner)
+            || (x >= 0x2028 && x <= 0x202f) || (x >= 0x205f && x <= 0x206f) || x == 0x2800 || x == 0x3000 || x == 0x3164
+            || x == 0xfeff || x == 0xffa0 || (x >= 0xfff0 && x <= 0xfffb) || (x >= 0xe0000 && x <= 0xe0fff)
+        if hidden { return false }
+        at = next
+    }
+    true
+}
+
 pub fn check_name(s: str, param: str) fails { Fault } {
-    let allowed: str = "1 to $MAX_NAME bytes of text, no control characters, not starting with #, no space at either end"
-    let ok = !s.is_empty() && s.len() <= MAX_NAME && !s.starts_with("#") && s.trim().len() == s.len()
-    for b in std.bytes.of_str(s) { if b < 32 || b == 127 { ok = false } }
+    let allowed: str = "1 to $MAX_NAME characters of visible text and ordinary spaces, not starting with #, no space at either end"
+    let ok = !s.is_empty() && std.text.char_count(s) <= MAX_NAME && !s.starts_with("#") && s.trim().len() == s.len()
+    if ok && !all_visible(s) { ok = false }
     if !ok { fail Fault { code: .BadName, message: "'$param' is not a valid name", param: param.clone(), given: clip(s), allowed } }
 }
 
@@ -100,7 +121,6 @@ pub fn find_object(scene: Scene, s: str, param: str) -> u32 fails { Fault } {
     let .Some(i) = scene.by_name(s) else {
         let names: Vec<str> = []
         for k in 0..scene.used.len() {
-            if names.len() >= 2000 { break }
             if scene.used[k] { names.push(scene.obj(k.to_u32()).name.clone()) }
         }
         let hint = did_you_mean(s, names)
@@ -213,9 +233,10 @@ priv fn read_arg(p: ParamDef, v: std.json.Value, scene: Scene) -> Arg fails { Fa
             .Text(s)
         }
         .Text { max } => {
-            let allowed: str = "text of at most $max bytes"
+            let allowed: str = "text of at most $max characters"
             let s = string(v, n, allowed)?
-            if s.len() > max { fail out_of_range(n, "${s.len()} bytes", allowed) }
+            let len = std.text.char_count(s)
+            if len > max { fail out_of_range(n, "$len characters", allowed) }
             .Text(s)
         }
         // Read one by one when the run starts; here it only has to be a list.

@@ -1,0 +1,185 @@
+namespace bb
+
+@overflow(wrap)
+priv fn shuffle(mut s: u64) -> u64 {
+    s = s ^ (s << 13)
+    s = s ^ (s >> 7)
+    s = s ^ (s << 17)
+    s >> 11
+}
+
+/// The same question answered in whole numbers, which cannot round.
+priv fn side_whole(p: [[i64; 3]; 4]) -> i32 {
+    let m: [[i64; 3]; 3] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    for i in 0..3 { for k in 0..3 { m[i][k] = p[i][k] - p[3][k] } }
+    let det = m[0][2] * (m[1][0] * m[2][1] - m[2][0] * m[1][1]) + m[1][2] * (m[2][0] * m[0][1] - m[0][0] * m[2][1]) + m[2][2] * (m[0][0] * m[1][1] - m[1][0] * m[0][1])
+    if det > 0 { 1 } else if det < 0 { -1 } else { 0 }
+}
+
+test "the side of a plane is exact, near it and far away" {
+    let s: u64 = 88172645463325252
+    let flat: u64 = 0
+    let unsure: u64 = 0
+    for round in 0..20000 {
+        // Small shapes, up to 2^52 away from the origin, where products need far more than 53 bits.
+        let far: i64 = if round % 3 == 0 { 0 } else if round % 3 == 1 { 1i64 << 40 } else { (1i64 << 52) - 1000 }
+        let reach: u64 = if round % 2 == 0 { 4 } else { 900 }
+        let p: [[i64; 3]; 4] = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+        for i in 0..4 { for k in 0..3 { p[i][k] = far + (shuffle(mut s) % reach).to_i64() } }
+        let q: Vec<V3> = []
+        for i in 0..4 { q.push(v3(p[i][0].to_f64(), p[i][1].to_f64(), p[i][2].to_f64())) }
+        let want = side_whole(p)
+        if want == 0 { flat += 1 }
+        assert side(q[0], q[1], q[2], q[3]) == want && side_exact(q[0], q[1], q[2], q[3]) == want
+        // Scaled by powers of two, so still exact, with sizes a billion times apart on each axis.
+        let t = q.map({ v => v3(v.x * 9.5367431640625e-7, v.y * 1024.0, v.z) })
+        assert side(t[0], t[1], t[2], t[3]) == want
+        // Differences that do not fit in one number: one corner next to the origin, the rest far away.
+        let tiny = v3(1.0 / 1048576.0, 0.0, 0.0)
+        let u = side_exact(q[0].add(v3(1.0, 0.0, 0.0)), q[1], q[2], tiny)
+        assert u == 0 - side_exact(q[1], q[0].add(v3(1.0, 0.0, 0.0)), q[2], tiny)
+        if side(q[0], q[1], q[2], tiny) == 0 { unsure += 1 }
+    }
+    assert flat > 500
+}
+
+test "a hair's breadth off a plane is not on it" {
+    // The plane is z = (x + y) / 3. The point's x and y are stored a hair above 0.45, so the plane
+    // passes between two neighbouring numbers for z: 0.3 is just below it, 0.1 + 0.2 just above.
+    let a = v3(0.0, 0.0, 0.0)
+    let b = v3(3.0, 0.0, 1.0)
+    let c = v3(0.0, 3.0, 1.0)
+    let below = side(a, b, c, v3(0.45, 0.45, 0.3))
+    let above = side(a, b, c, v3(0.45, 0.45, 0.1 + 0.2))
+    assert below != 0 && above == 0 - below
+    assert below == side(a, b, c, v3(0.45, 0.45, 0.0)) && above == side(a, b, c, v3(0.45, 0.45, 9.0))
+}
+
+/// Joins two meshes into one.
+priv fn both(a: MeshData, b: MeshData, by: V3) -> MeshData {
+    let d = a.clone()
+    let n = a.verts().to_u32()
+    for v in 0..b.verts() { d.add_vert(b.point(v.to_u32()).add(by)) }
+    for f in 0..b.faces() {
+        let part: Vec<u32> = []
+        for c in b.first(f)..b.last(f) { part.push(b.corner[c] + n) }
+        d.add_face(part, 0)
+    }
+    d
+}
+
+priv fn contacts(d: MeshData) -> u64 { count_crossings(d) ?? 999_999 }
+
+test "sound solids do not cross themselves" {
+    assert contacts(make_box(v3(1.0, 2.0, 3.0))) == 0
+    for n in [3u64, 4, 5, 6, 7, 31, 32, 200, 1024] { assert contacts(make_cylinder(0.3, 0.7, n)) == 0 }
+    for n in [3u64, 4, 5, 7, 32, 100] { assert contacts(make_uv_sphere(0.3, n, n)) == 0 }
+    assert contacts(make_uv_sphere(1000.1, 17, 3)) == 0
+}
+
+test "touching and crossing are found, however little" {
+    let one = make_box(v3(1.0, 1.0, 1.0))
+    let small = make_box(v3(0.5, 0.5, 0.5))
+    // Apart by the smallest step there is, touching, and overlapping by the smallest step.
+    assert contacts(both(one, one, v3(1.0000000000000002, 0.0, 0.0))) == 0
+    assert contacts(both(one, small, v3(0.75, 0.0, 0.0))) > 0
+    assert contacts(both(one, small, v3(0.7500000000000002, 0.0, 0.0))) == 0
+    assert contacts(both(one, small, v3(0.7499999999999999, 0.1, 0.1))) > 0
+    // Fully inside another: the surfaces do not meet, so this is a hollow, not a crossing.
+    assert contacts(both(one, small, v3(0.0, 0.0, 0.0))) == 0
+    // Edge to edge, corner to corner, and a corner resting on a face.
+    assert contacts(both(one, small, v3(0.75, 0.75, 0.0))) > 0
+    let tip = make_uv_sphere(0.5, 4, 4)
+    assert contacts(both(one, tip, v3(0.1, 0.2, 1.0))) > 0
+    assert contacts(both(one, tip, v3(0.1, 0.2, 1.0000000000000002))) == 0
+    // Straight through, touching no corner or edge of the other.
+    assert contacts(both(one, make_box(v3(0.1, 0.1, 5.0)), v3(0.013, 0.027, 0.0))) > 0
+    // The very same solid twice.
+    assert contacts(both(one, one, v3(0.0, 0.0, 0.0))) > 0
+}
+
+test "every pair of triangles is looked at" {
+    // Many small boxes in a row, of which exactly two overlap, in every place in the list.
+    for k in 0..12 {
+        let d = make_box(v3(1.0, 1.0, 1.0))
+        for i in 1..13 {
+            let x = i.to_f64() * 2.0
+            d = both(d, make_box(v3(1.0, 1.0, 1.0)), if i == k + 1 { v3(x - 1.5, 0.25, 0.25) } else { v3(x, 0.0, 0.0) })
+        }
+        assert contacts(d) > 0
+    }
+}
+
+test "differences too long for one number are still exact" {
+    let s: u64 = 1234567
+    let long: u64 = 0
+    for _ in 0..40000 {
+        // X reaches 2^54 with ones at the far end, so subtracting rounds; Y and Z are small enough for
+        // whole numbers to hold the answer.
+        let p: [[i64; 3]; 4] = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+        for i in 0..4 {
+            p[i][0] = (shuffle(mut s) % 4).to_i64() * (1i64 << 52)
+            if p[i][0] == 0 || shuffle(mut s) % 2 == 0 { p[i][0] = (shuffle(mut s) % 8).to_i64() }
+            p[i][1] = (shuffle(mut s) % 4).to_i64()
+            p[i][2] = (shuffle(mut s) % 4).to_i64()
+        }
+        let q: Vec<V3> = []
+        for i in 0..4 { q.push(v3(p[i][0].to_f64(), p[i][1].to_f64(), p[i][2].to_f64())) }
+        let want = side_whole(p)
+        assert side_exact(q[0], q[1], q[2], q[3]) == want && side(q[0], q[1], q[2], q[3]) == want
+        for i in 0..3 { if lost(q[i].x, q[3].x) != 0.0 { long += 1 } }
+    }
+    assert long > 1000
+}
+
+test "the quick answer is only used when it is right" {
+    let s: u64 = 99
+    let close: u64 = 0
+    for _ in 0..20000 {
+        // A point worked out to lie on the plane, so that only rounding decides which side it is on.
+        let q: Vec<V3> = []
+        for _ in 0..3 { q.push(v3((shuffle(mut s) % 1000).to_f64() * 0.1, (shuffle(mut s) % 1000).to_f64() * 0.1, (shuffle(mut s) % 1000).to_f64() * 0.1)) }
+        let u = (shuffle(mut s) % 100).to_f64() * 0.01
+        let w = (shuffle(mut s) % 100).to_f64() * 0.01
+        let d = q[0].add(q[1].sub(q[0]).times(u)).add(q[2].sub(q[0]).times(w))
+        let exact = side_exact(q[0], q[1], q[2], d)
+        assert side(q[0], q[1], q[2], d) == exact
+        if exact != 0 { close += 1 }
+    }
+    assert close > 5000
+}
+
+/// Whether two triangles, given by their corners in one list, cross.
+priv fn cross_of(points: Vec<V3>, a: [u32; 3], b: [u32; 3]) -> bool {
+    let d = MeshData.empty()
+    for p in points { d.add_vert(p) }
+    let one = triangles_cross(d, a, b)
+    // The order of the two and of their corners must not matter.
+    assert triangles_cross(d, b, a) == one && triangles_cross(d, [a[1], a[2], a[0]], [b[2], b[1], b[0]]) == one
+    one
+}
+
+test "triangles with common corners may meet there and nowhere else" {
+    let o = v3(0.0, 0.0, 0.0)
+    let x = v3(4.0, 0.0, 0.0)
+    let y = v3(0.0, 4.0, 0.0)
+    // One common corner: apart, through the inside, along the inside of the same plane, and side by side.
+    assert !cross_of([o, x, y, v3(1.0, 1.0, 3.0), v3(2.0, 1.0, 3.0)], [0, 1, 2], [0, 3, 4])
+    assert cross_of([o, x, y, v3(1.0, 1.0, 3.0), v3(1.0, 1.0, -3.0)], [0, 1, 2], [0, 3, 4])
+    assert cross_of([o, x, y, v3(1.0, 1.0, 0.0), v3(1.0, 1.5, 0.0)], [0, 1, 2], [0, 3, 4])
+    assert cross_of([o, x, y, v3(1.0, 1.0, 0.0), v3(1.0, 1.0, 5.0)], [0, 1, 2], [0, 3, 4])
+    assert !cross_of([o, x, y, v3(-4.0, 1.0, 0.0), v3(-4.0, -1.0, 0.0)], [0, 1, 2], [0, 3, 4])
+    // One common corner and one more touching point.
+    assert cross_of([o, x, y, v3(2.0, 2.0, 0.0), v3(9.0, 9.0, 5.0)], [0, 1, 2], [0, 3, 4])
+    // Two common corners: any fold is fine, except flat onto itself.
+    assert !cross_of([o, x, y, v3(1.0, 1.0, 1e-300)], [0, 1, 2], [0, 1, 3])
+    assert cross_of([o, x, y, v3(1.0, 1.0, 0.0)], [0, 1, 2], [0, 1, 3])
+    assert cross_of([o, x, y, v3(9.0, 1.0, 0.0)], [0, 1, 2], [0, 1, 3])
+    assert !cross_of([o, x, y, v3(1.0, -1.0, 0.0)], [0, 1, 2], [0, 1, 3])
+    // None in common: edge through face, coplanar inside, and near misses.
+    assert cross_of([o, x, y, v3(1.0, 1.0, -1.0), v3(1.0, 1.0, 1.0), v3(9.0, 9.0, 1.0)], [0, 1, 2], [3, 4, 5])
+    assert cross_of([o, x, y, v3(1.0, 1.0, 0.0), v3(1.5, 1.0, 0.0), v3(1.0, 1.5, 0.0)], [0, 1, 2], [3, 4, 5])
+    assert !cross_of([o, x, y, v3(3.0, 3.0, 0.0), v3(4.0, 3.0, 0.0), v3(3.0, 4.0, 0.0)], [0, 1, 2], [3, 4, 5])
+    assert !cross_of([o, x, y, v3(3.0, 3.0, -1.0), v3(3.0, 3.0, 1.0), v3(9.0, 9.0, 1.0)], [0, 1, 2], [3, 4, 5])
+    assert !cross_of([o, x, y, v3(1.0, 1.0, 1e-300), v3(1.0, 1.0, 1.0), v3(2.0, 1.0, 1.0)], [0, 1, 2], [3, 4, 5])
+}

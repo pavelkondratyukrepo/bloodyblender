@@ -98,7 +98,7 @@ priv fn settle(mut s: Session, mut disk: Disk, move staged: Staged, dry: bool, l
     let path: str = ""
     if s.engine.world.file is .Some(f) {
         path = std.path.join(disk.out, f.name)
-        disk.publish(f, dry)?
+        disk.prepare(f, req, dry)?
     }
     let w = std.json.Writer.new()
     write_staged(mut w, mut s.engine, staged, if dry { "dry_run" } else { "committed" }, path)
@@ -107,6 +107,7 @@ priv fn settle(mut s: Session, mut disk: Disk, move staged: Staged, dry: bool, l
         s.engine.abort()
         return body
     }
+    let was = disk.length()
     if !staged.changes.is_empty() {
         let r = std.json.Writer.new()
         r.begin_object()
@@ -119,9 +120,23 @@ priv fn settle(mut s: Session, mut disk: Disk, move staged: Staged, dry: bool, l
         r.end_object()
         let line = r.finish()
         disk.append(line, mut s.crash)?
-        s.last_req = req.clone()
     }
-    s.engine.commit(move staged, label)
+    // The file comes last, so that it only replaces an older one when the run is saved.
+    disk.publish() catch {
+        f => {
+            if !staged.changes.is_empty() { disk.take_back(was)? }
+            fail f
+        }
+    }
+    if !staged.changes.is_empty() {
+        s.engine.commit(move staged, label)
+        s.engine.name_run(req)
+        s.last_req = req.clone()
+        // If this cannot be written, only the check for a journal cut short later on is weaker.
+        disk.confirm() catch { Fault { .. } => () }
+    } else {
+        s.engine.commit(move staged, label)
+    }
     body
 }
 
@@ -130,6 +145,7 @@ priv fn settle_or_abort(mut s: Session, mut disk: Disk, move staged: Staged, dry
     try { settle(mut s, mut disk, move staged, dry, label, ops, req)? } catch {
         f => {
             s.engine.abort()
+            disk.discard()
             fail f
         }
     }
@@ -167,7 +183,12 @@ priv fn do_history(mut s: Session, mut disk: Disk, a: Args, req: str) -> str nee
         write_history(mut w, s.engine, a.int("limit")?)
         return w.finish()
     }
-    if a.get("revision").is_none() { fail Fault { code: .MissingParam, message: "$action needs 'revision'", param: "revision" } }
+    if a.get("revision").is_none() {
+        let now = s.engine.revision()
+        let hint: str = if action != "undo" { "" } else if now == 0 { "there is nothing to undo" }
+            else { "the scene is at revision $now; to take back the last change, use revision ${now - 1}" }
+        fail Fault { code: .MissingParam, message: "$action needs 'revision'", param: "revision", hint }
+    }
     let rev = a.int("revision")?
     s.engine.need_revision(rev, "revision")?
     if action == "compare" {
@@ -316,21 +337,27 @@ priv fn replay(mut s: Session, bytes: std.bytes.Bytes) fails { Fault } {
         if s.engine.world.scene.hash.hex() != want {
             fail Fault { code: .Internal, message: "replaying record $i of the journal gave a different scene than when it was saved", hint: "the engine has changed since; open the project with the version that saved it" }
         }
+        if staged.changes.is_empty() { fail Fault { code: .Internal, message: "record $i of the journal changes nothing, which no engine saves", hint: "the journal was edited or damaged; restore it from a backup" } }
         s.engine.commit(move staged, label)
         s.last_req = if v.get_view("req") is .Some(x) { x.as_str() ?? "" } else { "" }
+        s.engine.name_run(s.last_req)
     }
     s.engine.world.replaying = false
 }
 
 /// The first line the engine sends: what it restored, and what was in progress when it last stopped.
-priv fn ready_line(s: Session, disk: Disk, req: str, op: u64, name: str) -> str {
+priv fn ready_line(s: Session, asked: Option<u64>, req: str, op: u64, name: str) -> str {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_bool("ready", true)
     w.field_u64("revision", s.engine.revision())
     w.field_str("scene_hash", s.engine.world.scene.hash.hex())
     w.field_str("last_req", s.last_req)
-    w.field_u64("dropped_bytes", disk.dropped)
+    w.field_str("notice", s.engine.notice)
+    if asked is .Some(rev) {
+        w.field_u64("asked_revision", rev)
+        w.field_str("asked_hash", s.engine.revs[rev].hash.hex())
+    }
     w.field_str("stopped_req", req)
     w.field_u64("stopped_op", op)
     w.field_str("stopped_name", name)
@@ -346,7 +373,7 @@ priv fn send(text: [u8]) -> bool needs { std.sys.Stdio } {
 }
 
 /// The engine process. Exit code 3 means the project could not be opened, and the reason was sent.
-pub fn engine_main(dir: str, out_dir: str, move crash: Crash) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn engine_main(dir: str, out_dir: str, asked: str, move crash: Crash) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let opened = try { Disk.open(dir, out_dir)? } catch {
         f => {
             let _ = send(std.bytes.of_str(fault_json(f)))
@@ -355,12 +382,12 @@ pub fn engine_main(dir: str, out_dir: str, move crash: Crash) -> u8 needs { std.
     }
     let (disk, bytes) = move opened
     let s = Session { engine: Engine.new(), crash: move crash, last_req: "" }
-    let code = engine_loop(mut s, mut disk, bytes)
+    let code = engine_loop(mut s, mut disk, bytes, asked)
     disk.close()
     code
 }
 
-priv fn engine_loop(mut s: Session, mut disk: Disk, bytes: std.bytes.Bytes) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn engine_loop(mut s: Session, mut disk: Disk, bytes: std.bytes.Bytes, asked: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try { replay(mut s, bytes)? } catch {
         f => {
             let _ = send(std.bytes.of_str(fault_json(f)))
@@ -372,11 +399,17 @@ priv fn engine_loop(mut s: Session, mut disk: Disk, bytes: std.bytes.Bytes) -> u
     let req: str = if known { was[0].clone() } else { "" }
     let op: u64 = if known { (std.json.Value.parse(was[1]) ?? std.json.Value.Null).as_u64() ?? 0 } else { 0u64 }
     let name: str = if known { was[2].clone() } else { "" }
+    let news: Vec<str> = []
+    if !disk.lost.is_empty() { news.push(disk.lost.clone()) }
     if known {
-        s.engine.notice = if req == s.last_req { "the engine stopped just after saving a run, before its reply was sent; that run is in the scene" }
-            else { "the engine stopped during operation $op ($name) of a run that was not saved; nothing from that run is in the scene" }
+        news.push(if req == s.last_req { "The engine stopped just after saving a run, before its reply was sent. That run is in the scene." }
+            else { "The engine stopped during operation $op ($name) of a run that was not saved. Nothing from that run is in the scene." })
     }
-    if !send(std.bytes.of_str(ready_line(s, disk, req, op, name))) { return 0u8 }
+    let made_by: str = if disk.file is .Some(t) { t.req.clone() } else { "" }
+    let file_news = disk.settle_file(s.engine.find_run(made_by).is_some())
+    if !file_news.is_empty() { news.push(file_news) }
+    s.engine.notice = std.text.join(news, " ")
+    if !send(std.bytes.of_str(ready_line(s, s.engine.find_run(asked), req, op, name))) { return 0u8 }
     disk.note("", 0, "") catch { Fault { .. } => () }
 
     let lines = Lines.new(MAX_LINE + 128)

@@ -40,6 +40,8 @@ pub struct MeshVer {
     pub fp: Fp
     /// Filled in the first time the mesh is checked. It cannot go stale, because the mesh cannot change.
     pub report: Option<Report>
+    /// Pairs of triangles that touch or cross where they should not, once that has been counted.
+    pub crossings: Option<u64>
 }
 
 pub struct Store {
@@ -239,6 +241,7 @@ pub fn Store.put(mut s: Store, d: MeshData, parent: Option<u32>) -> u32 {
         faces: d.faces()
         fp: fp_of(buf)
         report: .None
+        crossings: .None
     })
     (s.meshes.len() - 1).to_u32()
 }

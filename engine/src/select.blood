@@ -44,7 +44,8 @@ priv fn select_one(d: MeshData, sel: str) -> Vec<bool> fails { Fault } {
             far = far.max(x)
             near = near.min(x)
         }
-        let limit = far - 1e-9 * (far - near)
+        // Allows for rounding in the numbers themselves, whatever the size of the object.
+        let limit = far - 1e-12 * far.abs().max(near.abs())
         return Vec.from_fn(n) { f =>
             let ok = true
             for c in d.first(f)..d.last(f) { if d.point(d.corner[c]).axis(axis) * k < limit { ok = false } }

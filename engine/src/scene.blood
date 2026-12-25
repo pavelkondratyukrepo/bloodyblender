@@ -51,13 +51,15 @@ pub struct Scene {
     priv free: std.BTreeMap<u32, bool>
     priv names: Map<str, u32>
     priv stale: Vec<u32>
+    /// The slots worked out again by the last `evaluate`.
+    pub recent: Vec<u32>
     pub count: u64
     /// Sum of the object hashes, so one change updates it without visiting the rest.
     pub hash: Fp
 }
 
 pub fn Scene.new() -> Scene {
-    Scene { objects: [], used: [], gens: [], derived: [], hashes: [], children: [], free: std.BTreeMap.new(), names: Map.new(), stale: [], count: 0, hash: Fp {} }
+    Scene { objects: [], used: [], gens: [], derived: [], hashes: [], children: [], free: std.BTreeMap.new(), names: Map.new(), stale: [], recent: [], count: 0, hash: Fp {} }
 }
 
 /// The object in a slot, if the slot is in use.
@@ -189,7 +191,7 @@ priv fn Scene.mark_stale(mut s: Scene, i: u32, subtree: bool) {
 
 /// Recomputes the world transform and bounds of every stale object. Returns how many were recomputed.
 pub fn Scene.evaluate(mut s: Scene, store: Store) -> u64 {
-    let done: u64 = 0
+    let done: Vec<u32> = []
     let chain: Vec<u32> = []
     let stale = std.mem.take(mut s.stale)
     for first in stale {
@@ -208,10 +210,11 @@ pub fn Scene.evaluate(mut s: Scene, store: Store) -> u64 {
             let world = if o.parent is .Some(p) { s.derived[p.index.to_u64()].world.mul(local) } else { local }
             let (lo, hi) = store.bounds(o.mesh, world)
             s.derived[x.to_u64()] = Derived { world, min: lo, max: hi, fresh: true }
-            done += 1
+            done.push(x)
         }
     }
-    done
+    s.recent = move done
+    s.recent.len()
 }
 
 /// Whether `a` is `b` or one of its ancestors.

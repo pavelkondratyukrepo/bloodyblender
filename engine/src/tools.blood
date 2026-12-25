@@ -13,7 +13,7 @@ pub struct ToolDef {
     pub params: Vec<ParamDef>
 }
 
-pub const INSTRUCTIONS: str = "BloodyBlender: a 3D scene edited by running lists of operations. Units are metres and degrees, Z is up, front is -Y. Start with query to see the scene, find_ops to see what can be done, and describe_op before using an operation for the first time. run applies a list of operations completely or not at all, and every successful change is saved at once and can be undone with history. Name objects well: names and face tags are how you refer to things later. Errors say which parameter was wrong and what is allowed. There are no images yet: use query and check to see the result. Not available yet: repeats and variables inside run, materials, UVs, modifiers and booleans."
+pub const INSTRUCTIONS: str = "BloodyBlender: a 3D scene edited by running lists of operations. Units are metres and degrees, Z is up, front is -Y. Start with query to see the scene, find_ops to see what can be done, and describe_op before using an operation for the first time. run applies a list of operations completely or not at all, and every successful change is saved at once and can be undone with history. location_m, rotation_deg and scale of an object with a parent count from that parent. Name objects well: names and face tags are how you refer to things later. Errors say which parameter was wrong and what is allowed. There are no images yet: use query and check to see the result. Not available yet: repeats and variables inside run, materials, UVs, modifiers and booleans."
 
 pub fn tools() -> Vec<ToolDef> {
     let last = MAX_OPS * 1000
@@ -77,7 +77,7 @@ pub fn tools() -> Vec<ToolDef> {
             example: r#"{"action":"undo","revision":3}"#
             params: [
                 ParamDef { name: "action", ty: .Choice { options: ["list", "undo", "compare"] }, default: r#""list""#, doc: "What to do." }
-                ParamDef { name: "revision", ty: .Int { min: 0, max: last }, doc: "For undo: the revision to return to. For compare: the older one." }
+                ParamDef { name: "revision", ty: .Int { min: 0, max: last }, doc: "For undo: the revision to return to, not how many steps to go back. For compare: the older one." }
                 ParamDef { name: "to_revision", ty: .Int { min: 0, max: last }, doc: "For compare: the newer one; the current one if left out." }
                 ParamDef { name: "dry_run", ty: .Flag, default: "false", doc: "For undo: show what would change without doing it." }
                 ParamDef { name: "if_revision", ty: .Int { min: 0, max: last }, doc: "For undo: refuse if the scene is no longer at this revision." }

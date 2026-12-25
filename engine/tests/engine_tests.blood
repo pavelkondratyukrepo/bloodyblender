@@ -170,3 +170,106 @@ test "children follow their parent and only they are worked out again" {
     e.commit(move s, "")
     assert e.world.scene.derived[2].world.t.sub(v3(0.0, 2.0, 0.0)).within(1e-12) && sound(e)
 }
+
+/// Runs, commits, and gives the staged result back for a closer look.
+priv fn take(mut e: Engine, ops: str) -> Staged fails { Fault } {
+    let s = e.stage(json(ops))?
+    e.commit(s.clone(), "")
+    s
+}
+
+test "a run that ends where it began leaves no used-up handle behind" {
+    let e = Engine.new()
+    let bytes = e.world.store.bytes
+    assert go(mut e, r#"[{"op":"add_box","name":"tmp"},{"op":"delete","target":"tmp"}]"#) == "ok"
+    assert e.revision() == 0 && e.world.scene.next_handle() == (Handle { index: 0, gen: 1 }) && e.world.store.bytes == bytes
+    assert go(mut e, r#"[{"op":"add_box","name":"real"}]"#) == "ok"
+    // What a restart does: only the run that was saved happens again.
+    let again = Engine.new()
+    assert go(mut again, r#"[{"op":"add_box","name":"real"}]"#) == "ok"
+    assert again.world.scene.hash == e.world.scene.hash && sound(e)
+    // The same with a slot that was used before, and with an undo to the present revision.
+    assert go(mut e, r#"[{"op":"delete","target":"real"},{"op":"add_box","name":"b"},{"op":"delete","target":"b"},{"op":"add_box","name":"c"}]"#) == "ok"
+    assert e.world.scene.next_handle() == (Handle { index: 1, gen: 1 })
+    assert go_undo(mut e, 2) == "ok" && e.revision() == 2 && sound(e)
+}
+
+test "nothing may be thinner than can be measured, however it gets there" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a","scale":[1,1,0.0001]},{"op":"add_box","name":"b","parent":"a","scale":[1,1,0.0001]}]"#) == "out_of_range"
+    assert go(mut e, r#"[{"op":"add_box","name":"a"},{"op":"add_box","name":"b","parent":"a","rotation_deg":[30,40,50],"scale":[1,0.0001,1]}]"#) == "ok"
+    // A change to the parent alone can make the child too thin.
+    assert go(mut e, r#"[{"op":"transform","target":"a","scale":[0.0001,0.0001,0.0001]}]"#) == "out_of_range"
+    assert go(mut e, r#"[{"op":"transform","target":"a","scale":[0.01,0.01,0.01]}]"#) == "ok"
+    // A project saved before this rule existed still opens, and can still be worked on.
+    let old = Engine.new()
+    old.world.replaying = true
+    assert go(mut old, r#"[{"op":"add_box","name":"a","scale":[1,1,0.0001]},{"op":"add_box","name":"b","parent":"a","scale":[1,1,0.0001]}]"#) == "ok"
+    old.world.replaying = false
+    assert go(mut old, r#"[{"op":"add_box","name":"c"}]"#) == "ok"
+    assert go_undo(mut old, 0) == "ok" && go_undo(mut old, 1) == "ok"
+}
+
+test "thickness is measured across, not along the axes" {
+    let turned = M34.from_parts(v3(1.0, 2.0, 3.0), Quat.from_euler_deg(v3(20.0, 30.0, 40.0)), v3(1.0, -2.0, 0.5))
+    assert (turned.thinnest(v3(4.0, 1.0, 6.0)) - 2.0).abs() < 1e-12
+    assert M34.from_parts(V3 {}, Quat {}, v3(1.0, 1.0, 0.0)).thinnest(v3(1.0, 1.0, 1.0)) == 0.0
+}
+
+test "max and min take only the outermost faces, also on something huge" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a","size_m":[2,2,100000]},{"op":"add_box","name":"side","size_m":[1,1,1]},{"op":"extrude","target":"a","faces":"max:z","distance_m":0.0001}]"#) == "ok"
+    let d = e.world.store.load(e.world.scene.obj(0).mesh)
+    // The lid is one face; the walls of the thin step just below it are not part of it.
+    let hit: u64 = 0
+    for x in select_faces(d, "max:z")? { if x { hit += 1 } }
+    assert hit == 1
+}
+
+test "normal: takes faces within one degree and no more" {
+    // The corners start at -Y, so the sides look half a step, one and a half steps and so on from there.
+    let some: u64 = 0
+    for n in [8u64, 20, 72, 90, 170, 190, 360, 720] {
+        let want: u64 = 0
+        for k in 0..n { if ((k.to_f64() + 0.5) * 360.0 / n.to_f64() - 90.0).abs() < 1.0 { want += 1 } }
+        let got: u64 = 0
+        let picked = try select_faces(make_cylinder(1.0, 1.0, n), "normal:+x")
+        if picked is .Ok(hits) { for h in hits { if h { got += 1 } } }
+        assert got == want
+        some += want
+    }
+    assert some > 5
+}
+
+test "a full circle backwards is still a full circle" {
+    let e = Engine.new()
+    assert go(mut e, r#"[{"op":"add_box","name":"a","location_m":[5,0,0]},{"op":"radial_array","target":"a","count":4,"angle_deg":-360}]"#) == "ok"
+    let s = e.world.scene
+    assert s.obj(1).loc.sub(v3(0.0, -5.0, 0.0)).within(1e-12) && s.obj(2).loc.sub(v3(-5.0, 0.0, 0.0)).within(1e-12) && s.obj(3).loc.sub(v3(0.0, 5.0, 0.0)).within(1e-12)
+}
+
+test "a surface that passes through itself is accepted with a warning and fails the check" {
+    let e = Engine.new()
+    let s = take(mut e, r#"[{"op":"add_box","name":"u"},{"op":"extrude","target":"u","faces":"right","distance_m":1},{"op":"extrude","target":"u","faces":"left","distance_m":1},{"op":"extrude","target":"u","faces":"wall & normal:+z","distance_m":2}]"#)?
+    assert s.crossing == "none" && s.warnings.is_empty()
+    // One arm of the U goes through the other.
+    s = take(mut e, r#"[{"op":"extrude","target":"u","faces":"wall & normal:-x & !min:x","distance_m":4}]"#)?
+    assert s.crossing == "found" && s.warnings.len() == 1 && s.warnings[0].contains("passes through itself")
+    let w = std.json.Writer.new()
+    write_check(mut w, mut e, .None)
+    let v = std.json.Value.parse(w.finish())?
+    assert v.get_view("ok") is .Some(.Bool(false))
+    // Nothing new to look at when only the place changes.
+    s = take(mut e, r#"[{"op":"transform","target":"u","location_m":[1,0,0]}]"#)?
+    assert s.crossing.is_empty() && s.warnings.is_empty()
+}
+
+test "a wrong name is recognised in a crowd" {
+    let e = Engine.new()
+    let ops: Vec<str> = []
+    for i in 0..3000 { ops.push("{\"op\":\"add_box\",\"name\":\"thing number $i\"}") }
+    ops.push(r#"{"op":"add_box","name":"chimney"}"#)
+    assert go(mut e, "[${std.text.join(ops, ",")}]") == "ok"
+    let hint = try { e.stage(json(r#"[{"op":"delete","target":"chimny"}]"#))?; "" } catch { Fault { hint, .. } => hint }
+    assert hint.contains("chimney")
+}
