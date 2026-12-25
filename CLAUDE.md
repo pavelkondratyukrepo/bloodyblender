@@ -7,6 +7,7 @@ Read `docs/STATUS.md` first. It holds the current state, decisions and next step
 ## Working rules
 
 - Delegate wide reading, research and self-contained builds to agents. Each agent writes its result to a file; the main session keeps only the conclusion. Two agents never edit the same files.
+- Avoid waste, but not at the cost of checking. Do small lookups directly instead of starting an agent. Use a cheaper model for mechanical work (running tests, collecting numbers, repetitive ports with a clear reference) and the strongest one for core design, hard bugs and adversarial review. Give agents a narrow brief and the exact files to read, and run at most three at once on this PC. Start a fresh session at each milestone; `docs/STATUS.md` carries the state.
 - Update `docs/STATUS.md` after every decision, milestone or dead end.
 - The repo is public: `github.com/pavelkondratyukrepo/bloodyblender`. Claude has Pavel's standing permission to commit, push and merge the project's own work there. Before each push, check for personal paths, emails, secrets and unlicensed code. Never force-push. Ask before publishing anywhere else.
 - Be honest in public: say what does not work, what is an estimate and what was not tested.
