@@ -20,7 +20,7 @@ A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta
 
 ## Findings so far
 - Port map: write our core fresh, port selected Sculta functions, and carry over its tests. Do not port line by line. Several of its ideas belong in our design. Sculta has no rigging, animation or baking.
-- `checks/compare/compare_glb.py` compares two `.glb` files in Blender. Its test plants 15 faults and catches all of them, and the Coliseum matches itself.
+- `checks/compare/compare_glb.py` compares two `.glb` files in Blender. Its test plants 16 faults plus a junk file and catches all of them, and the Coliseum matches itself.
 - MCP spike: an MCP server in Blood works on Windows (47 of 47 checks, most calls under 1 ms). But a bug in any tool kills the process and loses the scene, so a journal and supervisor are needed. Most AI-first features could be a Blender add-on; the case for a new app is ownership, exact replay, fast isolated copies and wanting to build it. Spike saved in `spikes/mcp/`; it needs the demo to build.
 - Demo audit: start clean. All 7 `.blend` files the auditor exported crash Blender 5.2.2; import can silently swap meshes; no CLI command edits a scene. The report proposes 6 quality gates for the new project.
 - Scope report: full Blender parity is unrealistic (about 3.5M lines; proving it right is the limit). An AI-first game-asset suite of roughly 165-265k lines can be built in stages. All estimates.
@@ -52,7 +52,7 @@ Do not extend the demo (confirmed by the audit). Use blender-blood for lessons a
 - 2026-12-25: this folder (`blood testing`) is the new project. Pavel approved permanently deleting the `blender-blood/` clone once all four agents have finished.
 
 ## Design
-`docs/CORE_DESIGN.md` is a first draft of the core and of a small spike with pass/fail tests. Nothing in it is built.
+`docs/CORE_DESIGN.md` describes the core and a small spike with pass/fail tests. An agent is building the spike in `engine/`; nothing there is proven until a second agent has tried to break it.
 
 ## Next
 Work through this without waiting, and leave anything that needs an answer under "Waiting for Pavel".

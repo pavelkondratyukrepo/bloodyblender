@@ -1,6 +1,6 @@
 # Core design: a Blender for agents, in Blood
 
-**Draft, 2026-12-25. Nothing here is built or tested.** Updated with the MCP report; the Blood and Sculta reports are still to come. The reasons come from `docs/reports/01-codebase-audit.md` and `02-blender-scope.md`.
+**Draft, 2026-12-25. Nothing here is built or tested.** Updated with the MCP report and the Sculta port map; the Blood speed and Sculta quality reports are still to come. The reasons are in `docs/reports/`.
 
 ## Idea
 
@@ -14,6 +14,20 @@ Blender's operators act on whatever is selected, in whatever mode is active, and
 4. **Results.** Every call returns what was created, changed and deleted, measurements before and after, and warnings. Errors say which parameter was wrong, what was given and what is allowed.
 5. **Transactions.** Several operations run as one unit that can be previewed, committed or rolled back. Undo uses the same mechanism. Unchanged data is shared between versions, so undo costs only what changed.
 6. **Evaluation.** Modifiers and parenting form a dependency graph. Only what depends on a change is recomputed.
+
+Adopted from Sculta, with credit (`docs/reports/06-sculta-port-map.md`):
+
+- **Tags and selectors.** Faces carry tags such as `top` or `side`, stored as an attribute. An operation names its target with a selector, so an agent never has to guess face numbers.
+- **Checks on every commit.** Closed, consistent, non-empty. Strictness is set per object, because leaves and cloth are open on purpose. "Could not verify" counts as a failure.
+- **Fingerprints.** Each mesh has a content hash. It proves undo, voids old check results and serves as a cache key.
+- **Short replies.** `run` reports only what changed; full data on request.
+
+## Storage and undo (decided 2026-12-25)
+
+- Mesh versions never change once stored. They live in one store and are referred to by integer id, because Blood's `Shared<T>` cannot sit in its sorted maps.
+- Attribute arrays are split into fixed-size blocks, and versions share the blocks they have in common. A scene revision is a small table of ids.
+- Limit: editing one face of a 1M-triangle mesh may store at most 1 MB more.
+- Positions are 64-bit. `.glb` stores 32-bit, so rounding happens only on export.
 
 ## What an agent sees
 
@@ -57,9 +71,8 @@ It passes when:
 2. Every operation runs headless and returns a structured result or a typed error. Bad input never crashes or half-applies.
 3. Exported `.glb` files open in Blender 5.2.2 and match on counts, bounds, volume and non-manifold edges.
 4. Moving one object out of 10,000 re-evaluates one object.
-5. An undo step on a 1M-triangle scene stores only what changed.
+5. Editing one face of a 1M-triangle mesh stores at most 1 MB more, and undo restores the same hash.
 6. A fresh agent that has never seen the tool completes a small task using only the tool's own descriptions.
-
 7. If the engine is killed or crashes mid-operation, a restart restores every operation that was confirmed.
 
 If 1 to 5 or 7 cannot be met in Blood without fighting the language, that is the evidence for changing language, found early and cheaply.
