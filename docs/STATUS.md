@@ -19,6 +19,8 @@ A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum 
 A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta-port-map.md`.
 
 ## Findings so far
+- **Six Blood projects tested on Windows** (`docs/reports/08-blood-projects-tested.md`): five work. Use blood-earcut (64-bit call, `conforming` on), and bgpu for the viewport. Take booleans, extrude and inset from sculta-blood, but not its subdivision, solidify or bevel, which give wrong shapes without an error. bloodvh is 32-bit: picking only.
+- Retina built but gave no picture: it needs the Vulkan SDK and Open Image Denoise 2.5, both downloads needing an OK.
 - **First engine spike built** in `engine/` (about 4,100 lines of Blood): spike tests 1-5 and 7 pass, rerun by the main session. Test 6 and the independent attack are still open. Details and gaps: `engine/README.md`.
 - **Biggest finding: `lassejlv/blood-blender` is already porting Blender 5.3.1 to Blood with an MCP server** (GPL-3.0, Linux and macOS, about 2,040 commits in its first 21 hours, claims 50.4% of its feature list). Not run or checked here. See `docs/reports/07-blood-projects.md`. Do not go beyond the first spike in `engine/` until Pavel has chosen a direction.
 - Blood: about as fast as C, quick checks, but not a safe product bet. A compiler bug (`f(v, g(mut v))`) gives wrong answers silently. `pkg/ui` is not ready for an editor.

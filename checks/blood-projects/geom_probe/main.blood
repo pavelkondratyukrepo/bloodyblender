@@ -1,0 +1,85 @@
+/// Runs blood-earcut and bloodvh on inputs written by `geom_check.py`, which judges the answers.
+/// Both files are little-endian 8-byte words: integers, or the bits of an f64.
+namespace geom_probe
+
+priv struct Words { priv data: Vec<u8>, priv at: u64 }
+
+priv fn Words.int(mut w: Words) -> u64 {
+    let lo = std.bytes.load_u32_le(w.data, w.at).to_u64()
+    let hi = std.bytes.load_u32_le(w.data, w.at + 4).to_u64()
+    w.at += 8
+    lo | hi << 32
+}
+
+priv fn Words.real(mut w: Words) -> f64 { std.f64.from_bits(w.int()) }
+
+priv fn Words.vec3(mut w: Words) -> math.Vec3 {
+    let x = w.real().to_f32()
+    let y = w.real().to_f32()
+    let z = w.real().to_f32()
+    math.Vec3.new(x, y, z)
+}
+
+priv fn put(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u32_le((v & 0xffffffff).to_u32())
+    out.push_u32_le((v >> 32).to_u32())
+}
+
+// Four answers for each polygon: f64, f32, f64 conforming, f64 refined.
+priv fn cut_all(mut w: Words, mut out: std.bytes.Bytes) fails { blood_earcut.Error } {
+    let cutter = blood_earcut.Cutter.new()
+    for _ in 0..w.int() {
+        let (count, hole_count) = (w.int(), w.int())
+        let holes: Vec<u32> = []
+        for _ in 0..hole_count { holes.push(w.int().to_u32()) }
+        let precise: Vec<f64> = []
+        for _ in 0..count * 2 { precise.push(w.real()) }
+        let small = [math.Vec2.new(precise[i * 2].to_f32(), precise[i * 2 + 1].to_f32()) for i in 0..count]
+        for way in 0..4 {
+            let options = blood_earcut.Options { conforming: way == 2, refine: way == 3 }
+            if way == 1 { let _ = cutter.triangulate(small, holes, options)? } else {
+                cutter.triangulate_with(count, holes, options) { i => (precise[i * 2], precise[i * 2 + 1]) }?
+            }
+            put(mut out, cutter.triangles().len())
+            for i in cutter.triangles() { put(mut out, i.to_u64()) }
+        }
+    }
+}
+
+priv fn trace_all(mut w: Words, mut out: std.bytes.Bytes) fails { bloodvh.Error } {
+    let (verts, tris, rays, points) = (w.int(), w.int(), w.int(), w.int())
+    let positions: Vec<math.Vec3> = []
+    for _ in 0..verts { positions.push(w.vec3()) }
+    let indices: Vec<u32> = []
+    for _ in 0..tris * 3 { indices.push(w.int().to_u32()) }
+    let bvh = bloodvh.Bvh.build(positions, indices)?
+    for _ in 0..rays {
+        let origin = w.vec3()
+        let dir = w.vec3()
+        if bvh.raycast(math.Ray.new(origin, dir)) is .Some(hit) {
+            put(mut out, hit.triangle.to_u64())
+            put(mut out, hit.t.to_f64().to_bits())
+        } else {
+            put(mut out, 0xffffffff)
+            put(mut out, 0)
+        }
+    }
+    for _ in 0..points {
+        let p = w.vec3()
+        if bvh.closest_point(p) is .Some(near) {
+            put(mut out, near.triangle.to_u64())
+            put(mut out, near.distance.to_f64().to_bits())
+        } else {
+            put(mut out, 0xffffffff)
+            put(mut out, 0)
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, blood_earcut.Error, bloodvh.Error } {
+    let args = std.os.args()
+    let w = Words { data: std.sys.Fs.read(args[1])?, at: 0 }
+    let out = std.bytes.Bytes.new()
+    if args[0] == "cut" { cut_all(mut w, mut out)? } else { trace_all(mut w, mut out)? }
+    std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(out))?
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "geom_probe"
+    src: "."
+    entry: "geom_probe.main"
+    deps: [Dep { name: "blood_earcut" }, Dep { name: "bloodvh" }, Dep { name: "math", source: .Blood }]
+}
