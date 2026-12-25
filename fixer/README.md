@@ -1,7 +1,7 @@
 # Blood error fixer (experiment)
 
 Goal: a small AI model that runs on one PC and repairs Blood code the compiler refuses, while a larger AI does the design and writing.
-Status: the practice material, a fixed test set, scoring and training scripts exist. **No useful model has been trained yet.**
+Status: the practice material, a fixed test set, scoring and training scripts exist. A trained 1.5B model does very well on planted mistakes. **Whether it helps with real ones is still being tested.**
 
 ## Rules
 - **No AI-written fixes as training answers.** Anthropic's terms restrict training on Claude's output. `make_breaks.py` breaks working code with a script and uses the original code as the answer. The source projects may themselves contain AI-written code, so check each one before training.
@@ -59,3 +59,17 @@ On the 51 test examples. "Compiles" means the compiler accepted a fix that diffe
 - On those practice examples the 7B model repaired 13 of 52 exactly, against 4 for the 1.5B.
 - 51 examples is a small test: a difference of two or three could be chance.
 - It ended its answers by itself in 100 of 102 runs, so looping is not its problem. Weight editing has mostly helped with looping.
+
+## First trained model (`small-v1`)
+Qwen2.5-Coder 1.5B with a LoRA add-on of rank 16, trained for 25 minutes on an RTX 3080 Ti: 436 steps over 1,699 examples, about one pass.
+
+| Same 51 test examples | Exact | Compiles | Unfixed |
+|---|---|---|---|
+| 1.5B before training | 6 | 1 | 44 |
+| 7B, untrained | 15 | 4 | 32 |
+| **1.5B after training** | **36** | 1 | 14 |
+
+- No test file is in the training set. One corrected line also appears there: a lone `}`.
+- **This overstates its real use.** The training and test mistakes come from the same script, so the model has partly learned what that script does. Test mistakes nobody planted before trusting it.
+- Still weak: missing `?`, missing `.clone()`, `mut` parameters, and anything outside the lines it is shown.
+- The model is not published.

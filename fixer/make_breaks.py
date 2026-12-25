@@ -125,4 +125,4 @@ def main():
     for k in kinds: print(f"  {k:24} {kept[k]}/{done[k]} refused, {len(sites[k])} places")
 
 
-main()
+if __name__ == "__main__": main()
