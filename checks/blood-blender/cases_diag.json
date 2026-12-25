@@ -1,0 +1,887 @@
+{
+ "dec_ico_0.99": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.99
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_0.95": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.95
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_0.9": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.9
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_0.7": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.7
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_0.4": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.4
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_0.1": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.1
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_tri_0.95": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.95,
+    "modifiers[\"Decimate\"].use_collapse_triangulate": true
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_tri_0.7": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.7,
+    "modifiers[\"Decimate\"].use_collapse_triangulate": true
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_ico_tri_0.4": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.4,
+    "modifiers[\"Decimate\"].use_collapse_triangulate": true
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_monkey_0.95": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Suzanne",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.95
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_monkey_0.7": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Suzanne",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.7
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_monkey_0.4": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Suzanne",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.4
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "dec_uvsphere_0.5": [
+  [
+   "mesh.primitive_uv_sphere_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "DECIMATE"
+   }
+  ],
+  [
+   "set",
+   "Sphere",
+   {
+    "modifiers[\"Decimate\"].ratio": 0.5
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Decimate"
+   }
+  ]
+ ],
+ "vox_ico_0.3": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.3
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_ico_0.1": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.1
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_ico_0.05": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Icosphere",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.05
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_uvs_0.3": [
+  [
+   "mesh.primitive_uv_sphere_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Sphere",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.3
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_uvs_0.1": [
+  [
+   "mesh.primitive_uv_sphere_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Sphere",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.1
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_uvs_0.05": [
+  [
+   "mesh.primitive_uv_sphere_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Sphere",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.05
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_monkey_0.3": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Suzanne",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.3
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_monkey_0.1": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Suzanne",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.1
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "vox_monkey_0.05": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.modifier_add",
+   {
+    "type": "REMESH"
+   }
+  ],
+  [
+   "set",
+   "Suzanne",
+   {
+    "modifiers[\"Remesh\"].voxel_size": 0.05
+   }
+  ],
+  [
+   "object.modifier_apply",
+   {
+    "modifier": "Remesh"
+   }
+  ]
+ ],
+ "smart_ico_0": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 2
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.0
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_ico_02": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 2
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.02
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_cone_0": [
+  [
+   "mesh.primitive_cone_add",
+   {
+    "vertices": 12
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.0
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_cone_02": [
+  [
+   "mesh.primitive_cone_add",
+   {
+    "vertices": 12
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.02
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_torus_0": [
+  [
+   "mesh.primitive_torus_add",
+   {}
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.0
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_torus_02": [
+  [
+   "mesh.primitive_torus_add",
+   {}
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.02
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_monkey_0": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.0
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "smart_monkey_02": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.smart_project",
+   {
+    "island_margin": 0.02
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "unwrap_ico": [
+  [
+   "mesh.primitive_ico_sphere_add",
+   {
+    "subdivisions": 4
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.unwrap",
+   {
+    "margin": 0.01
+   }
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ],
+ "cube_project": [
+  [
+   "mesh.primitive_monkey_add",
+   {}
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "EDIT"
+   }
+  ],
+  [
+   "mesh.select_all",
+   {
+    "action": "SELECT"
+   }
+  ],
+  [
+   "uv.cube_project",
+   {}
+  ],
+  [
+   "object.mode_set",
+   {
+    "mode": "OBJECT"
+   }
+  ]
+ ]
+}

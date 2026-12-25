@@ -19,6 +19,7 @@ A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum 
 A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta-port-map.md`.
 
 ## Findings so far
+- **blood-blender tested on Windows** (`docs/reports/09-blood-blender-tested.md`): runs without its window as trimmed builds after a small patch. 17 of 22 modelling cases match Blender 5.2.2; the main session reran 11 with the same outcome. The full build has not succeeded here. Its MCP design (8 tools, 5 KB) is close to ours.
 - **Six Blood projects tested on Windows** (`docs/reports/08-blood-projects-tested.md`): five work. Use blood-earcut (64-bit call, `conforming` on), and bgpu for the viewport. Take booleans, extrude and inset from sculta-blood, but not its subdivision, solidify or bevel, which give wrong shapes without an error. bloodvh is 32-bit: picking only.
 - Retina built but gave no picture: it needs the Vulkan SDK and Open Image Denoise 2.5, both downloads needing an OK.
 - **First engine spike built** in `engine/` (about 4,100 lines of Blood): spike tests 1-5 and 7 pass, rerun by the main session. Test 6 passed once. **The independent attack found 10 faults, one critical** (`docs/reports/10-engine-attack.md`): extrude held up in 3,381 comparisons with Blender, but a run that adds and deletes the same object makes the project unreadable (reproduced by the main session). Fixes for all 10 are on the branch `engine-fixes`, **not merged**: their Blood tests pass, but Microsoft Defender quarantines the built program (`Trojan:Win32/Bearfoos.A!ml`, a machine-learning label, twice on 2026-12-25), so the MCP tests, the Blender comparison and `attack.py` have not run on the final code. Do not work around the block, and do not rebuild or run the engine until Pavel has decided.
@@ -69,12 +70,9 @@ Do not extend the demo (confirmed by the audit). Use blender-blood for lessons a
 ## Next
 Work through this without waiting, and leave anything that needs an answer under "Waiting for Pavel".
 
-1. Read `docs/reports/09-blood-blender-tested.md` and `10-engine-attack.md` when their agents finish, check the main claims, and commit.
-2. Fix the faults the attack finds in `engine/`, each with a test that fails first.
-3. Fixer: score the untrained model, then decide on a bigger one, training and the weight-editing experiment (`fixer/README.md`).
-4. Write `docs/PLAN.md` once report 09 is in: build order, what comes from sculta-blood, checks, next milestone.
-5. With the PC quieter, rerun `checks/blood-bench/rerun.sh`.
-6. Next milestones, one at a time, each passing its Blender comparison and an independent attack before the next begins.
+1. Follow `docs/PLAN.md` once Pavel has agreed. Its first step is blocked by Defender.
+2. Fixer: score the trained small model, write up the result (`fixer/README.md`).
+3. With the PC quieter, rerun `checks/blood-bench/rerun.sh`.
 
 Pavel's instruction: keep working until told otherwise, unless something is truly blocked. Stop a line of work if its tests keep failing for the same reason, and record that as a finding instead of pushing on.
 
@@ -82,4 +80,5 @@ Limits: ask before new downloads (bigger local models are approved), no outside 
 
 ## Waiting for Pavel
 - **Defender blocks our own engine.** Probably a false alarm: the source uses only files, its own restart, a clock and random numbers, with no network or native code. That is a reading of the source, not proof. Only Pavel changes antivirus settings.
-- Direction after finding `blood-blender`: help bring it to Windows, keep building our own, or both. Decide once report 09 is in.
+- **Direction:** `docs/PLAN.md` proposes our own core filled with tested parts from blood-blender.
+- Retina needs the Vulkan SDK and Open Image Denoise 2.5 (asked).

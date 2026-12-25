@@ -1,0 +1,589 @@
+Changes to lassejlv/blood-blender, commit 536c3f4, GPL-3.0-or-later, to build and run it on Windows
+without its window, video, EEVEE and 3D view. The changed lines stay under that license.
+Apply with: git apply -p1 windows.patch   (in a copy of that commit)
+
+Part 1, for Windows: link sections, a program without the window, FFmpeg loading (compiled, never run),
+and drive letters and .exe in the parity tool.
+Part 2, only to save memory: the MCP tool "look" loses the 3D view and says so. Leave it out on a bigger PC.
+
+==== Part 1: Windows ====
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index 72a25da..eb98d36 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -47,12 +47,6 @@ Package {
+             ]
+             ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+         }
+-        // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
+-        windows: Link {
+-            c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
+-            include_dirs: ["win", "mac"]
+-            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+-            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
+-        }
++        // This copy has no win/ folder, so a program that opens a window does not link on Windows.
+     } }
+ }
+diff --git a/pkg/ui.desktop/package.blood b/pkg/ui.desktop/package.blood
+index 29fb0f0..1e5da8b 100644
+--- a/pkg/ui.desktop/package.blood
++++ b/pkg/ui.desktop/package.blood
+@@ -21,9 +21,8 @@ Package {
+             c_flags: ["-std=c11", "-Wall", "-Wextra"]
+         }
+         windows: Link {
+-            c_sources: ["win/desktop_win.c"]
+-            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+-            libs: ["shell32", "ole32", "oleaut32", "user32", "uuid"]
++            c_sources: ["desktop_stub.c"]
++            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+         }
+     }
+ }
+diff --git a/pkg/video/ff/ff.c b/pkg/video/ff/ff.c
+index 3c3771c..fa7e630 100644
+--- a/pkg/video/ff/ff.c
++++ b/pkg/video/ff/ff.c
+@@ -4,14 +4,18 @@
+ // in Blood. Every pointer is a uint64_t on the other side, 0 for none.
+ 
+ #define _GNU_SOURCE
++#ifdef _WIN32
++#include "win.h"
++#else
+ #include <dlfcn.h>
+ #include <pthread.h>
++#include <unistd.h>
++#endif
+ #include <stdarg.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <unistd.h>
+ 
+ #include "fields.h"
+ 
+@@ -134,6 +138,9 @@ static void *open_library(const char *folder, const char *name, int major) {
+     const char *shape = "%s%slib%s.%d.dylib";
+ #else
+     const char *shape = "%s%slib%s.so.%d";
++#endif
++#ifdef _WIN32
++    shape = "%s%s%s-%d.dll";
+ #endif
+     snprintf(path, sizeof path, shape, folder, *folder ? "/" : "", name, major);
+     return dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+diff --git b/pkg/video/ff/win.h b/pkg/video/ff/win.h
+new file mode 100644
+index 0000000..a6c8493
+--- /dev/null
++++ b/pkg/video/ff/win.h
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// What ff.c takes from POSIX, over Windows.
++#pragma once
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++
++#define RTLD_NOW 0
++#define RTLD_GLOBAL 0
++static inline void *dlopen(const char *path, int flags) { (void)flags; return (void *)LoadLibraryA(path); }
++static inline void *dlsym(void *library, const char *name) { return (void *)GetProcAddress((HMODULE)library, name); }
++static inline int dlclose(void *library) { return !FreeLibrary((HMODULE)library); }
++
++typedef INIT_ONCE pthread_once_t;
++#define PTHREAD_ONCE_INIT INIT_ONCE_STATIC_INIT
++static BOOL CALLBACK once_call(PINIT_ONCE o, void *f, void **c) { (void)o; (void)c; ((void (*)(void))f)(); return TRUE; }
++static inline void pthread_once(pthread_once_t *o, void (*f)(void)) { InitOnceExecuteOnce(o, once_call, (void *)f, NULL); }
++
++#define _SC_NPROCESSORS_ONLN 0
++static inline long sysconf(int what) { (void)what; SYSTEM_INFO i; GetSystemInfo(&i); return (long)i.dwNumberOfProcessors; }
+diff --git a/pkg/video/package.blood b/pkg/video/package.blood
+index 17174cf..d98d85b 100644
+--- a/pkg/video/package.blood
++++ b/pkg/video/package.blood
+@@ -17,6 +17,7 @@ Package {
+             c_flags: ["-std=c23"]
+         }
+         linux: Link { c_sources: ["mac/none.c"] }
++        windows: Link { c_sources: ["mac/none.c"] }
+         // Macs without FFmpeg write and read movies with what macOS has.
+         macos: Link {
+             c_sources: ["mac/av.m"]
+diff --git a/pkg/viewport/package.blood b/pkg/viewport/package.blood
+index 891441d..b60fd1c 100644
+--- a/pkg/viewport/package.blood
++++ b/pkg/viewport/package.blood
+@@ -20,6 +20,11 @@ Package {
+             libs: ["optional=wgpu_native"]
+             ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+         }
++        // Without webgpu.h this file says that there is no GPU. With wgpu-native it needs nanosleep replaced.
++        windows: Link {
++            c_sources: ["gpu/vp_wgpu.c"]
++            c_flags: ["-std=c23"]
++        }
+         macos: Link {
+             c_sources: ["gpu/vp_metal.m"]
+             c_flags: ["-std=c23", "-fobjc-arc"]
+diff --git b/tools/headless/main.blood b/tools/headless/main.blood
+new file mode 100644
+index 0000000..fa2d2c1
+--- /dev/null
++++ b/tools/headless/main.blood
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The command line and MCP server of app/main.blood, for systems where the window does not build.
++
++namespace headless
++
++priv const USAGE: str = "blood-blender - a port of Blender, without the window
++
++  blood-blender mcp                       serve agents over standard input and output (MCP)
++  blood-blender mcp --attach [SOCKET]     the same, in the program that is already open
++  blood-blender run OPERATOR [JSON]       run one operator on the default scene, and show the scene
++  blood-blender script FILE               run the operators in a file; - reads standard input
++  blood-blender find [WORDS]              list operators
++  blood-blender describe NAME             the properties of an operator, a modifier or a kind of data
++
++  --empty                                 start without the cube, light and camera
++
++A script is a JSON list, or one JSON object on each line: {\"op\": \"mesh.primitive_cube_add\", \"args\": {\"size\": 1}}
++runs an operator, and {\"tool\": \"scene\"} uses one of the MCP tools and prints its answer.
++"
++
++/// What the command line asks for.
++@derive(Eq, Show)
++pub enum Command {
++    Help,
++    Mcp,
++    /// Serve them from the program that listens on this socket, or on the usual one.
++    Attach(str),
++    /// One MCP tool with its arguments, and whether to show the scene after it.
++    Tool { name: str, args: core.Value, scene: bool },
++    Script(str),
++    Wrong(str),
++}
++
++/// Reads the command line, without the name of the program. The second answer is whether to start
++/// with an empty scene.
++pub fn parse(args: [str]) -> (Command, bool) {
++    let words = [a.clone() for a in args if a != "--empty"]
++    (command_of(words), words.len() < args.len())
++}
++
++priv fn command_of(words: Vec<str>) -> Command {
++    if words.is_empty() || words[0] == "help" || words[0] == "--help" || words[0] == "-h" { return .Help }
++    let rest = [words[i].clone() for i in 1..words.len()]
++    match words[0] {
++        "mcp" if rest.is_empty() => .Mcp,
++        "mcp" if rest[0] == "--attach" && rest.len() < 3 => .Attach(if rest.len() == 2 { rest[1].clone() } else { "" }),
++        "mcp" => .Wrong("mcp takes only --attach, not \"${rest[0]}\""),
++        "run" if rest.is_empty() => .Wrong("run needs the name of an operator, such as mesh.primitive_cube_add"),
++        "run" if rest.len() > 2 => .Wrong("run takes an operator and one JSON object; put quotes around the JSON"),
++        "run" => {
++            let args = core.Value.None
++            if rest.len() == 2 {
++                args = core.Value.from_json(std.json.Value.parse(rest[1]) catch { std.json.Bad { .. } => return .Wrong("the properties are not JSON: ${rest[1]}") })
++                if !(args is .Struct(_)) { return .Wrong("the properties must be a JSON object, such as {\"size\": 1}") }
++            }
++            .Tool { name: "run", args: .Struct([("op", .Str(rest[0].clone())), ("args", args)]), scene: true }
++        },
++        "script" if rest.len() == 1 => .Script(rest[0].clone()),
++        "script" => .Wrong("script takes one file"),
++        "find" => .Tool { name: "find", args: .Struct([("words", .Str(std.text.join(rest, " "))), ("limit", .Int(100000))]), scene: false },
++        "describe" if rest.len() > 0 => .Tool { name: "describe", args: .Struct([("id", .List([.Str(r.clone()) for r in rest]))]), scene: false },
++        "describe" => .Wrong("describe needs a name, such as mesh.primitive_cube_add or Object"),
++        w => .Wrong("there is no command \"$w\""),
++    }
++}
++
++/// The steps of a script: a JSON list, or one JSON object on each line.
++pub fn script_steps(text: str) -> Vec<core.Value> fails { mcp.ToolError } {
++    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(text)
++    if parsed is .Ok(whole) {
++        return match core.Value.from_json(whole) { .List(items) => items.clone(), one => [one.clone()] }
++    }
++    let out: Vec<core.Value> = []
++    let lines = text.lines()
++    for i in 0..lines.len() {
++        if lines[i].trim() == "" { continue }
++        let v = std.json.Value.parse(lines[i]) catch { std.json.Bad { .. } => fail mcp.ToolError { why: "line ${i + 1} is not JSON, and neither is the file as a whole" } }
++        out.push(core.Value.from_json(v))
++    }
++    out
++}
++
++/// Runs the steps one after the other, and adds what each answers to `answers`.
++pub fn run_script(mut s: mcp.Server, text: str, mut answers: Vec<str>) needs { std.sys.Fs, viewport.gpu.Driver } fails { mcp.ToolError } {
++    let steps = script_steps(text)?
++    for i in 0..steps.len() {
++        let name = if steps[i].field("tool") is .Some(.Str(t)) { t.clone() } else { "run" }
++        let args = if name == "run" { steps[i].clone() } else if steps[i].field("args") is .Some(a) { a.to_owned() } else { core.Value.None }
++        let answer = s.tool(name, args) catch { mcp.ToolError { why } => fail mcp.ToolError { why: "step ${i + 1}: $why" } }
++        answers.push(answer.text)
++    }
++}
++
++pub fn new_server(empty: bool) -> mcp.Server {
++    mcp.Server.new(ops.Session.new(wired.registry(), if empty { core.Doc.new() } else { ops.default_doc() }))
++}
++
++priv fn start(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Unix, std.sys.Net, viewport.gpu.Driver } fails { std.sys.IoError, std.Malformed, std.io.TooLong, mcp.ToolError } {
++    let (command, empty) = parse(args)
++    match command {
++        .Help => std.sys.Stdio.write_out(USAGE)?,
++        .Wrong(why) => { std.sys.Stdio.eprintln("$why\nRun `blood-blender help` to see what there is."); return 2 },
++        .Mcp => { let s = new_server(empty); mcp.serve(mut s)? },
++        .Attach(path) => {
++            let at = if path == "" { mcp.socket_path() } else { path.clone() }
++            mcp.attach(at) catch {
++                std.sys.IoError { path, .. } if path == at => { std.sys.Stdio.eprintln("no program listens on $at: open blood-blender first, or leave out --attach to work without a window"); return 1 },
++                _ => ?,
++            }
++        },
++        .Tool { name, args: given, scene } => {
++            let s = new_server(empty)
++            std.sys.Stdio.write_out("${s.tool(name, given)?.text.trim()}\n")?
++            if scene { std.sys.Stdio.write_out("\n${s.tool("scene", core.Value.None)?.text.trim()}\n")? }
++        },
++        .Script(path) => {
++            let text = if path == "-" { std.text.from_utf8_slice(std.sys.Stdio.read_all_bytes(1 << 30)?.view_of())? } else { std.sys.Fs.read_text(path)? }
++            let s = new_server(empty)
++            let answers: Vec<str> = []
++            let ran: Result<(), mcp.ToolError> = try run_script(mut s, text, mut answers)
++            for a in answers { std.sys.Stdio.write_out("${a.trim()}\n")? }
++            if ran is .Err(e) { fail mcp.ToolError { why: e.why.clone() } }
++        },
++    }
++    0
++}
++
++pub fn main() -> u8 {
++    provide { std.sys.Host, viewport.gpu.Driver } {
++        let args = std.os.args()
++        if args.is_empty() || args[0].ends_with(".blend") || (args.len() == 1 && args[0] == "--empty") {
++            std.sys.Stdio.eprintln("this program has no window: run `blood-blender help`. To open a file, run wm.open_mainfile")
++            return 2
++        }
++        start(args) catch {
++            std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("cannot use ${if path == "" { "standard input or output" } else { path }}: ${kind.message()}"); 1 },
++            std.Malformed { .. } => { std.sys.Stdio.eprintln("the input is not UTF-8 text"); 1 },
++            std.io.TooLong { .. } => { std.sys.Stdio.eprintln("a message may not be longer than 256 MB"); 1 },
++            mcp.ToolError { why } => { std.sys.Stdio.eprintln(why); 1 },
++        }
++    }
++}
+diff --git b/tools/headless/package.blood b/tools/headless/package.blood
+new file mode 100644
+index 0000000..6e38b17
+--- /dev/null
++++ b/tools/headless/package.blood
+@@ -0,0 +1,14 @@
++/// The program without its window: command line and MCP server.
++Package {
++    name: "headless"
++    version: "0.1.0"
++    entry: "headless.main"
++    ffi: Ffi {}
++    deps: [
++        Dep { name: "core" }
++        Dep { name: "ops" }
++        Dep { name: "wired" }
++        Dep { name: "mcp", allow_ffi: true }
++        Dep { name: "viewport", allow_ffi: true }
++    ]
++}
+diff --git a/tools/parity/checks.blood b/tools/parity/checks.blood
+index 980b8a8..375b04a 100644
+--- a/tools/parity/checks.blood
++++ b/tools/parity/checks.blood
+@@ -55,7 +55,8 @@ priv fn put(mut out: str, v: std.json.Value, p: Paths, mut files: Vec<str>) {
+         .Str { value } => {
+             if p.full(value) is .Some(path) {
+                 // "./oracle.py:function" is a file and a name in it.
+-                files.push(path.split(":")[0].clone())
++                // The colon of a Windows drive is not the one meant.
++                files.push(if path.contains(".py:") { "${path.split(".py:")[0]}.py" } else { path.clone() })
+                 out.push(std.json.encode(path))
+             } else {
+                 out.push(std.json.encode(value))
+diff --git a/tools/parity/port.blood b/tools/parity/port.blood
+index 3189cfe..262ca5a 100644
+--- a/tools/parity/port.blood
++++ b/tools/parity/port.blood
+@@ -234,7 +234,7 @@ pub fn Answers.image(mut a: Answers, name: str, width: u64, height: u64, channel
+ 
+ priv fn collect(v: std.json.Value, mut out: Vec<str>) {
+     match v {
+-        .Str { value } => if value.starts_with("/") && !out.contains(value) { out.push(value.clone()) },
++        .Str { value } => if (value.starts_with("/") || value.len() > 2 && value.byte(1) == ':') && !out.contains(value) { out.push(value.clone()) },
+         .List { items } => { for i in 0..items.len() { collect(items[i], mut out) } }
+         .Object { values, .. } => { for i in 0..values.len() { collect(values[i], mut out) } }
+         _ => {}
+diff --git a/tools/parity/run.blood b/tools/parity/run.blood
+index 503972b..70a60ce 100644
+--- a/tools/parity/run.blood
++++ b/tools/parity/run.blood
+@@ -181,7 +181,7 @@ pub fn ask_port(place: Place, checks: [Check], cases: [Case], ids: [str]) -> Map
+             if "${port.entry} ${std.text.join(port.args, " ")}" != key || left.any({ a => a.id == ids[i] }) { continue }
+             left.push(Ask { id: ids[i].clone(), line: with_id(ids[i], cases[i].line) })
+         }
+-        let program = "${place.out}/bin/$entry"
++        let program = "${place.out}/bin/$entry.exe"
+         std.sys.Fs.make_dir_all("${place.out}/bin")?
+         let build = std.sys.Command {
+             args: ["build", entry.clone(), "-o", program.clone()], cwd: place.root.clone(), timeout_ns: HOUR,
+==== Part 2: trim ====
+diff --git a/pkg/mcp/look.blood b/pkg/mcp/look.blood
+index 11811c9..24277d3 100644
+--- a/pkg/mcp/look.blood
++++ b/pkg/mcp/look.blood
+@@ -2,17 +2,10 @@
+ 
+ namespace mcp
+ 
+-/// Where a picture is taken from.
+-priv enum From { Camera, Window, Axis(viewport.Axis), Angle }
+-
+-priv const SIDES: [(str, viewport.Axis, str); 6] = [
+-    ("front", .Front, "right is +X, up is +Z"), ("back", .Back, "right is -X, up is +Z"), ("right", .Right, "right is +Y, up is +Z"),
+-    ("left", .Left, "right is -Y, up is +Z"), ("top", .Top, "right is +X, up is +Y"), ("bottom", .Bottom, "right is +X, up is -Y"),
+-]
+-
+ /// A picture of the scene, drawn as the 3D view draws it.
+ priv fn look(mut s: Server, a: Args) -> Reply needs { std.sys.Fs, viewport.gpu.Driver } fails { ToolError } {
+-    let reply = if a.text("from")? == "render" { last_render(s.session.context)? } else { draw(mut s, a)? }
++    if a.text("from")? != "render" { fail ToolError { why: "no picture: this trimmed build has no 3D view. Use scene for where things are, check for the shape of meshes, read for exact values, or render.render and then look with from: render" } }
++    let reply = last_render(s.session.context)?
+     let file = a.text("file")?
+     if file != "" {
+         std.sys.Fs.write_atomic(file, reply.png) catch { std.sys.IoError { .. } => fail ToolError { why: "cannot write $file: check that the folder exists and that you may write there" } }
+@@ -31,174 +24,3 @@ priv fn last_render(c: ops.Context) -> Reply fails { ToolError } {
+     }
+     fail ToolError { why: "nothing was rendered yet: run render.render first" }
+ }
+-
+-priv fn draw(mut s: Server, a: Args) -> Reply needs { viewport.gpu.Driver } fails { ToolError } {
+-    s.session.context.update()
+-    let scene = ui.view3d.scene(s.session.context)
+-    let look = viewport.Look {}
+-    look.overlay.cursor = false
+-    match a.text("style")? {
+-        "" | "solid" => {},
+-        "wire" => look.shading.mode = .Wireframe,
+-        "xray" => look.shading.xray = .Some(0.5),
+-        other => fail ToolError { why: "look: style is \"$other\", but must be solid, wire or xray" },
+-    }
+-    look.overlay.labels = labels_of(a)?
+-    let numbered = look.overlay.labels.verts || look.overlay.labels.edges || look.overlay.labels.faces
+-
+-    // What the picture is about. Numbers on everything would hide each other, so then it is alone.
+-    let on = a.texts("on")?
+-    let about: Vec<u32> = []
+-    for name in on {
+-        let p = block(s.session.context.doc, name)?
+-        if p.kind != .Object { fail ToolError { why: "look: $name is not an object" } }
+-        if !scene.objects.any({ o => o.id == p.uid }) { fail ToolError { why: "look: $name is hidden, so there is nothing to see" } }
+-        about.push(p.uid)
+-    }
+-    let alone = a.flag("alone")? || numbered && !about.is_empty()
+-    for o in mut scene.objects {
+-        o.selected = o.selected && !numbered
+-        if alone && !about.is_empty() && !about.contains(o.id) { o.hidden = true }
+-    }
+-
+-    let (width, height) = (a.count("width", 800)?, a.count("height", 0)?)
+-    let (view, from) = view_of(s.session.context, a, scene, about, width, height)?
+-    let r = if std.mem.take(mut s.renderer) is .Some(open) { open } else {
+-        viewport.Renderer.open() catch { e => fail ToolError { why: "no picture: ${gpu_trouble(e)}. Use scene for where things are, check for the shape of meshes, and read for exact values" } }
+-    }
+-    let drawn: Result<bool, viewport.gpu.Error> = try r.draw(scene, view, look, viewport.Frame { picture: true })
+-    let png: Result<Vec<u8>, viewport.gpu.Error> = match drawn { .Ok(_) => encoded(r), .Err(e) => .Err(e) }
+-    s.renderer = .Some(move r)
+-    match move png {
+-        .Ok(png) => Reply { text: "$from, ${view.width.to_u32()} x ${view.height.to_u32()}.${unseen(scene, view)}", png },
+-        .Err(e) => fail ToolError { why: "no picture: ${gpu_trouble(e)}" },
+-    }
+-}
+-
+-priv fn encoded(r: viewport.Renderer) -> Result<Vec<u8>, viewport.gpu.Error> needs { viewport.gpu.Driver } {
+-    let png = try { r.png()? } catch {
+-        viewport.gpu.Error.NoGpu => return .Err(.NoGpu),
+-        viewport.gpu.Error.Refused { why } => return .Err(.Refused { why: why.clone() }),
+-        _ => return .Err(.Refused { why: "the picture cannot be stored as PNG" }),
+-    }
+-    .Ok(png)
+-}
+-
+-priv fn gpu_trouble(e: viewport.gpu.Error) -> str {
+-    match e {
+-        .NoGpu => "there is no graphics driver on this machine (on Linux a software driver such as mesa-vulkan-drivers is enough)",
+-        .Refused { why } => "the graphics driver refused: $why",
+-    }
+-}
+-
+-priv fn labels_of(a: Args) -> viewport.Labels fails { ToolError } {
+-    let l = viewport.Labels { names: a.values.field("labels") is .None }
+-    for word in a.texts("labels")? {
+-        match word {
+-            "names" => l.names = true,
+-            "verts" => l.verts = true,
+-            "edges" => l.edges = true,
+-            "faces" => l.faces = true,
+-            "none" => {},
+-            _ => fail ToolError { why: "look: labels has \"$word\", but takes names, verts, edges, faces or none" },
+-        }
+-    }
+-    l
+-}
+-
+-/// The view that was asked for, and in words what it is.
+-priv fn view_of(c: ops.Context, a: Args, scene: viewport.Scene, about: Vec<u32>, width: u64, height: u64) -> (viewport.View, str) fails { ToolError } {
+-    if !(width >= 64 && width <= 4096 && (height == 0 || height >= 64 && height <= 4096)) { fail ToolError { why: "look: width and height go from 64 to 4096" } }
+-    let turned = !(a.values.field("turn") is .None) || !(a.values.field("tilt") is .None)
+-    let from = a.text("from")?
+-    if from != "" && turned { fail ToolError { why: "look: turn and tilt say where to look from, so leave out \"from\"" } }
+-    let w = width.to_f32()
+-    let h = if height == 0 { w * 0.75 } else { height.to_f32() }
+-    if from == "camera" {
+-        let p = c.doc.active_scene().camera
+-        if c.doc.main.objects.get(p) is .Some(o) && c.doc.main.cameras.get(o.data) is .Some(cam) {
+-            let r = c.doc.active_scene().render
+-            let shape = r.resolution_y.to_f32() * r.pixel_aspect_y / (r.resolution_x.to_f32() * r.pixel_aspect_x)
+-            let v = viewport.View.of_camera(ui.view3d.camera(cam), c.graph.matrix_world(p), w, if height == 0 { std.f32.max(std.f32.round(w * shape), 64.0) } else { h })
+-            return (v, "Through the camera ${c.doc.main.id(p).name}")
+-        }
+-        fail ToolError { why: "the scene has no camera: add one with object.camera_add, or look from another side" }
+-    }
+-    if from == "window" {
+-        let r = ui.view3d.current(c)
+-        r.width = w
+-        r.height = h
+-        return (r.view(c), "As the window shows it")
+-    }
+-
+-    let v = viewport.View.new(w, h)
+-    let text = ""
+-    if from == "" {
+-        let (turn, tilt) = (a.number("turn", 35.0)?, a.number("tilt", 25.0)?)
+-        let (t, e) = (turn * std.f32.PI / 180.0, tilt * std.f32.PI / 180.0)
+-        let eye = math.Vec3.new(std.f32.sin(t) * std.f32.cos(e), -std.f32.cos(t) * std.f32.cos(e), std.f32.sin(e))
+-        // Straight up and down, the turn is what is left of the direction.
+-        let up = if std.f32.abs(std.f32.cos(e)) < 1.0e-4 { math.Vec3.new(-std.f32.sin(t), std.f32.cos(t), 0.0) } else { math.Vec3.Z }
+-        v = viewport.View.look_at(w, h, eye, math.Vec3.ZERO, up)
+-        text = "Turned $turn degrees from the front towards the right, $tilt degrees up"
+-    } else {
+-        let .Some(i) = SIDES.find_index({ s => s.0 == from }) else { fail ToolError { why: "look: from is \"$from\", but must be camera, window, render, front, back, left, right, top or bottom" } }
+-        v.look_along(SIDES[i].1)
+-        text = "From the $from: ${SIDES[i].2}"
+-    }
+-    fit(mut v, corners_of(scene, about))
+-    let zoom = a.number("zoom", 1.0)?
+-    if !(zoom > 0.0) { fail ToolError { why: "look: zoom must be more than 0; 2 is twice as near" } }
+-    v.distance /= zoom
+-    // Large and small scenes fit too.
+-    v.clip = (std.f32.max(v.distance * 1.0e-4, 1.0e-4), std.f32.max(v.distance * 20.0, 1000.0))
+-    (v, text)
+-}
+-
+-/// The corners of the boxes around the objects the picture is about, or around everything with a shape.
+-priv fn corners_of(s: viewport.Scene, about: Vec<u32>) -> Vec<math.Vec3> {
+-    let out: Vec<math.Vec3> = []
+-    let shapes = s.objects.any({ o => o.kind is .Mesh(_) && !o.hidden })
+-    for o in s.objects {
+-        if if about.is_empty() { o.hidden || shapes && !(o.kind is .Mesh(_)) } else { !about.contains(o.id) } { continue }
+-        let b = s.local_bounds(o)
+-        if b.is_empty() { out.push(o.matrix.w_axis.truncate()); continue }
+-        for x in [b.min.x, b.max.x] { for y in [b.min.y, b.max.y] { for z in [b.min.z, b.max.z] { out.push(o.matrix.transform_point3(math.Vec3.new(x, y, z))) } } }
+-    }
+-    out
+-}
+-
+-/// Moves the view so that the points just fit, with a margin. The 3D view's own framing looks only
+-/// at the size of the box, and would cut near things off.
+-priv fn fit(mut v: viewport.View, points: Vec<math.Vec3>) {
+-    if points.is_empty() { return }
+-    let b = math.Aabb.EMPTY
+-    for p in points { b = b.expand(p) }
+-    v.frame(b)
+-    for _ in 0..12 {
+-        let m = v.matrices()
+-        let reach: f32 = 0.0
+-        for p in points {
+-            let q = m.pers.mul_vec4(math.Vec4.new(p.x, p.y, p.z, 1.0))
+-            if m.perspective && q.w <= v.distance * 0.05 { reach = 2.0; break }
+-            reach = std.f32.max(reach, std.f32.max(std.f32.abs(q.x / q.w), std.f32.abs(q.y / q.w)))
+-        }
+-        if reach < 1.0e-6 || std.f32.abs(reach - 0.85) < 0.01 { return }
+-        v.distance *= reach / 0.85
+-    }
+-}
+-
+-/// Which objects have their middle outside of the picture.
+-priv fn unseen(s: viewport.Scene, v: viewport.View) -> str {
+-    let m = v.matrices()
+-    let names: Vec<str> = []
+-    for o in s.objects {
+-        if o.hidden { continue }
+-        let seen = if m.project(o.matrix.w_axis.truncate()) is .Some(p) { p.x >= 0.0 && p.x < v.width && p.y >= 0.0 && p.y < v.height && p.z >= 0.0 && p.z <= 1.0 } else { false }
+-        if !seen { names.push(o.name.clone()) }
+-    }
+-    if names.is_empty() { return "" }
+-    let more = if names.len() > 12 { " and ${names.len() - 12} more" } else { "" }
+-    names.truncate(12)
+-    " Outside of it: ${std.text.join(names, ", ")}$more."
+-}
+diff --git a/pkg/mcp/look_tests.blood a/pkg/mcp/look_tests.blood
+deleted file mode 100644
+index c63430c..0000000
+--- a/pkg/mcp/look_tests.blood
++++ /dev/null
+@@ -1,34 +0,0 @@
+-// SPDX-License-Identifier: GPL-3.0-or-later
+-namespace mcp
+-
+-priv fn asked(mut s: Server, args: str) -> Reply needs { std.sys.Fs, viewport.gpu.Driver } fails { ToolError } {
+-    s.tool("look", core.Value.from_json(std.json.Value.parse(args) ?? std.json.Value.Null))?
+-}
+-
+-/// The middle of a picture, and its first pixel.
+-priv fn colors(r: Reply) -> (u32, u32, Vec<u8>, Vec<u8>) {
+-    let p = image.decode(r.png, image.Caps {}) ?? image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] }
+-    let at = (p.h.to_u64() / 2 * p.w.to_u64() + p.w.to_u64() / 2) * 4
+-    (p.w, p.h, [p.pixels[at + i] for i in 0..3], [p.pixels[i] for i in 0..3])
+-}
+-
+-test "a picture shows the cube from every side" {
+-    provide { std.sys.MemFs, viewport.gpu.Driver } {
+-        let s = Server.new(ops.Session.new(ops.Registry.new(), ops.default_doc()))
+-        let first = try asked(mut s, "{}")
+-        // Without a graphics driver there is nothing to look at.
+-        if first is .Err(e) && e.why.starts_with("no picture: there is no graphics driver") { return }
+-        for args in ["{}", "{\"from\": \"front\", \"width\": 200, \"height\": 100}", "{\"turn\": 180, \"tilt\": 90}", "{\"from\": \"camera\", \"labels\": \"none\"}", "{\"on\": \"Cube\", \"labels\": [\"verts\"], \"style\": \"wire\"}"] {
+-            let (_, _, middle, corner) = colors(asked(mut s, args)?)
+-            assert middle != corner || args.contains("wire")
+-        }
+-        let r = asked(mut s, "{\"from\": \"front\", \"width\": 200, \"height\": 100, \"file\": \"/a.png\"}")?
+-        let (w, h, _, _) = colors(r)
+-        assert w == 200 && h == 100 && std.sys.Fs.read("/a.png")? == r.png
+-        assert r.text == "From the front: right is +X, up is +Z, 200 x 100. Outside of it: Camera, Light. Written to /a.png."
+-        for (args, why) in [("{\"from\": \"above\"}", "look: from is \"above\""), ("{\"from\": \"top\", \"turn\": 3}", "look: turn and tilt"), ("{\"width\": 9}", "look: width and height"), ("{\"zoom\": 0}", "look: zoom"), ("{\"from\": \"render\"}", "nothing was rendered yet"), ("{\"labels\": \"corners\"}", "look: labels")] {
+-            let r = try asked(mut s, args)
+-            assert r is .Err(e) && e.why.starts_with(why)
+-        }
+-    }
+-}
+diff --git a/pkg/mcp/package.blood b/pkg/mcp/package.blood
+index a9199f8..f693532 100644
+--- a/pkg/mcp/package.blood
++++ b/pkg/mcp/package.blood
+@@ -2,5 +2,5 @@ Package {
+     name: "mcp"
+     version: "0.1.0"
+     ffi: Ffi {}
+-    deps: [Dep { name: "core" }, Dep { name: "ops" }, Dep { name: "math", source: .Blood }, Dep { name: "viewport", allow_ffi: true }, Dep { name: "ui.view3d" }, Dep { name: "image", source: .Blood }]
++    deps: [Dep { name: "core" }, Dep { name: "ops" }, Dep { name: "math", source: .Blood }, Dep { name: "viewport", allow_ffi: true }]
+ }

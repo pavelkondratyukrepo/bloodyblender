@@ -1,0 +1,87 @@
+{
+  "primitives": [
+    ["mesh.primitive_cube_add", {"size": 3, "location": [3, 0, 1], "rotation": [0.3, 0.2, 0.1]}],
+    ["mesh.primitive_uv_sphere_add", {"segments": 24, "ring_count": 12, "location": [0, 3, 0]}],
+    ["mesh.primitive_ico_sphere_add", {"subdivisions": 3, "location": [0, 6, 0]}],
+    ["mesh.primitive_cylinder_add", {"vertices": 16, "depth": 1.5, "location": [0, 9, 0]}],
+    ["mesh.primitive_cone_add", {"vertices": 12, "radius1": 2, "radius2": 0.5, "location": [0, 12, 0]}],
+    ["mesh.primitive_torus_add", {"major_segments": 24, "minor_segments": 8, "location": [0, 15, 0]}],
+    ["mesh.primitive_grid_add", {"x_subdivisions": 7, "y_subdivisions": 4, "location": [0, 18, 0]}],
+    ["mesh.primitive_monkey_add", {"location": [0, 21, 0]}]
+  ],
+  "extrude_region": [
+    ["mesh.primitive_cylinder_add", {"vertices": 8}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "DESELECT"}],
+    ["mesh.select_face_by_sides", {"number": 8}], ["mesh.extrude_region", {}], ["transform.resize", {"value": [0.5, 0.5, 2]}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "extrude_individual": [
+    ["mesh.primitive_ico_sphere_add", {"subdivisions": 2}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}],
+    ["mesh.extrude_faces_indiv", {}], ["transform.shrink_fatten", {"value": 0.2}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "bevel_edges": [
+    ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}], ["mesh.bevel", {"offset": 0.2, "segments": 3}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "bevel_vertices": [
+    ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}], ["mesh.bevel", {"offset": 0.3, "segments": 4, "affect": "VERTICES"}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "bevel_modifier": [
+    ["mesh.primitive_monkey_add", {}], ["object.modifier_add", {"type": "BEVEL"}],
+    ["set", "Suzanne", {"modifiers[\"Bevel\"].width": 0.03, "modifiers[\"Bevel\"].segments": 2}], ["object.modifier_apply", {"modifier": "Bevel"}]
+  ],
+  "inset_individual": [
+    ["mesh.primitive_ico_sphere_add", {"subdivisions": 2}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}],
+    ["mesh.inset", {"thickness": 0.05, "depth": 0.1, "use_individual": true}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "inset_region": [
+    ["mesh.primitive_cylinder_add", {"vertices": 10}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "DESELECT"}],
+    ["mesh.select_face_by_sides", {"number": 10}], ["mesh.inset", {"thickness": 0.2, "depth": -0.1}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "subdivide_smooth": [
+    ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}], ["mesh.subdivide", {"number_cuts": 3, "smoothness": 0.5}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "subsurf": [
+    ["mesh.primitive_monkey_add", {}], ["object.modifier_add", {"type": "SUBSURF"}], ["set", "Suzanne", {"modifiers[\"Subdivision\"].levels": 2}], ["object.modifier_apply", {"modifier": "Subdivision"}]
+  ],
+  "boolean_difference_exact": [
+    ["mesh.primitive_uv_sphere_add", {"location": [1, 1, 1]}], ["data.select", {"names": ["Cube"]}], ["object.modifier_add", {"type": "BOOLEAN"}],
+    ["set", "Cube", {"modifiers[\"Boolean\"].solver": "EXACT", "modifiers[\"Boolean\"].object": "Sphere"}], ["object.modifier_apply", {"modifier": "Boolean"}]
+  ],
+  "boolean_union_coplanar": [
+    ["mesh.primitive_cube_add", {"size": 1, "location": [1.5, 0.25, 0.5]}], ["data.select", {"names": ["Cube"]}], ["object.modifier_add", {"type": "BOOLEAN"}],
+    ["set", "Cube", {"modifiers[\"Boolean\"].solver": "EXACT", "modifiers[\"Boolean\"].operation": "UNION", "modifiers[\"Boolean\"].object": "Cube.001"}], ["object.modifier_apply", {"modifier": "Boolean"}]
+  ],
+  "boolean_intersect_manifold": [
+    ["mesh.primitive_torus_add", {"location": [0.6, 0, 0], "major_radius": 1, "minor_radius": 0.4}], ["data.select", {"names": ["Cube"]}], ["object.modifier_add", {"type": "BOOLEAN"}],
+    ["set", "Cube", {"modifiers[\"Boolean\"].solver": "MANIFOLD", "modifiers[\"Boolean\"].operation": "INTERSECT", "modifiers[\"Boolean\"].object": "Torus"}], ["object.modifier_apply", {"modifier": "Boolean"}]
+  ],
+  "array_merge": [
+    ["object.modifier_add", {"type": "ARRAY"}], ["set", "Cube", {"modifiers[\"Array\"].count": 5, "modifiers[\"Array\"].use_merge_vertices": true}], ["object.modifier_apply", {"modifier": "Array"}]
+  ],
+  "mirror_bisect": [
+    ["mesh.primitive_monkey_add", {"location": [0.4, 0, 0]}], ["object.transform_apply", {}], ["object.modifier_add", {"type": "MIRROR"}],
+    ["set", "Suzanne", {"modifiers[\"Mirror\"].use_bisect_axis": [true, false, false]}], ["object.modifier_apply", {"modifier": "Mirror"}]
+  ],
+  "solidify": [
+    ["mesh.primitive_grid_add", {"x_subdivisions": 5, "y_subdivisions": 5}], ["object.modifier_add", {"type": "SOLIDIFY"}], ["set", "Grid", {"modifiers[\"Solidify\"].thickness": 0.2}], ["object.modifier_apply", {"modifier": "Solidify"}]
+  ],
+  "decimate": [
+    ["mesh.primitive_monkey_add", {}], ["object.modifier_add", {"type": "DECIMATE"}], ["set", "Suzanne", {"modifiers[\"Decimate\"].ratio": 0.4}], ["object.modifier_apply", {"modifier": "Decimate"}]
+  ],
+  "voxel_remesh_modifier": [
+    ["mesh.primitive_monkey_add", {}], ["object.modifier_add", {"type": "REMESH"}], ["set", "Suzanne", {"modifiers[\"Remesh\"].voxel_size": 0.1}], ["object.modifier_apply", {"modifier": "Remesh"}]
+  ],
+  "bisect_fill": [
+    ["mesh.primitive_uv_sphere_add", {"segments": 16, "ring_count": 8}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}],
+    ["mesh.bisect", {"plane_co": [0, 0, 0.13], "plane_no": [0.2, 0.1, 1], "use_fill": true, "clear_inner": true}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "tris_dissolve": [
+    ["mesh.primitive_monkey_add", {}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}], ["mesh.quads_convert_to_tris", {}],
+    ["mesh.dissolve_limited", {"angle_limit": 0.2}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "uv_unwrap_seams": [
+    ["mesh.primitive_cylinder_add", {"vertices": 12}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "DESELECT"}], ["mesh.edges_select_sharp", {"sharpness": 1.0}], ["mesh.mark_seam", {}],
+    ["mesh.select_all", {"action": "SELECT"}], ["uv.unwrap", {"method": "ANGLE_BASED", "margin": 0.01}], ["object.mode_set", {"mode": "OBJECT"}]
+  ],
+  "uv_smart_project": [
+    ["mesh.primitive_monkey_add", {}], ["object.mode_set", {"mode": "EDIT"}], ["mesh.select_all", {"action": "SELECT"}], ["uv.smart_project", {"island_margin": 0.02}], ["object.mode_set", {"mode": "OBJECT"}]
+  ]
+}
