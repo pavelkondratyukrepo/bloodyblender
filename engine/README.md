@@ -2,7 +2,7 @@
 
 A 3D scene that an AI edits over MCP by running lists of operations. Written in Blood 0.0.22, tested on Windows only. This is a proof of the core described in `docs/CORE_DESIGN.md`, not yet a useful modeller.
 
-Status on 2026-12-25: its own tests pass. A separate agent has not finished trying to break it, so treat the results as unconfirmed.
+**Do not keep real work in it yet.** On 2026-12-25 a separate agent found 10 faults, one of which can leave a saved project impossible to open. Fixes are under way: see `docs/reports/10-engine-attack.md`.
 
 ## Build, run, test
 
@@ -35,7 +35,7 @@ blood build bb.main --release -o bloody.exe
 | 3 | Match Blender 5.2.2 | Pass: 23 objects built with Blender's own tools, compared on counts, bounds, area, volume, edges and surface distance (0.1 mm) |
 | 4 | Move 1 of 10,000 objects | Pass: 1 object worked out again, 0.15-0.55 ms |
 | 5 | Edit one face of a 1M-triangle mesh | Pass: 32,316 bytes stored (limit 1 MB), same hash after undo; edit 190-240 ms, undo 3-5 ms |
-| 6 | A fresh agent completes a task | Not done here |
+| 6 | A fresh agent completes a task | Pass, one attempt: a table that matches Blender, in 14 calls where 6 would do |
 | 7 | Killed or crashed in the middle | Pass: 12 kills from outside (about 7 land inside a run) and a crash at 4 chosen points; every confirmed run was kept |
 
 Times are from release builds on a PC that was busy with other work, so treat them as rough. Under heavy load the same steps took up to ten times longer. Tests 4 and 5 call the engine directly, without MCP. Over MCP: adding 10,000 boxes in one run 0.26-0.31 s, exporting 1.1M triangles 0.16 s, and restarting after a kill with 20,000 operations and a 1M-triangle sphere to replay 0.5-0.6 s.
