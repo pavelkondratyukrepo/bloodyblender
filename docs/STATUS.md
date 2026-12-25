@@ -73,7 +73,7 @@ Work through this without waiting, and leave anything that needs an answer under
 1. Follow `docs/PLAN.md` once Pavel has agreed. Its first step is blocked by Defender.
 2. Fixer: **paused.** Trained 1.5B: 34 of 51 planted mistakes, 3 of 40 programs with unplanted ones (untrained 7B: 7). Direct weight editing: no gain. Not connected to agents (`fixer/README.md`). A table of wrongly guessed names went into the Blood skill instead.
 3. Done: the speed tests were repeated on a quieter PC. Blood took 0.90 to 1.08 times as long as C (report 04).
-4. A read-only review of `engine-fixes` while the build is blocked.
+4. **Before merging `engine-fixes`:** repair the problems in `docs/reports/11-engine-fixes-review.md` (read-only review: 1 high, 4 medium, 5 low). The high one, confirmed in the code by the main session: the stricter name rule also runs while an old project is replayed, so a project with, say, a wide Japanese space in a name is refused. Then run the list at the end of that report. These are changes to how work is saved, so write them only when they can be tested.
 
 Pavel's instruction: keep working until told otherwise, unless something is truly blocked. Stop a line of work if its tests keep failing for the same reason, and record that as a finding instead of pushing on.
 

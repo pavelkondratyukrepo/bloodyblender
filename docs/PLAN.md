@@ -21,7 +21,7 @@ The second and third can still be chosen later: nothing here closes them off.
 ## Order of work
 Each step is done only when it matches Blender on our own cases **and** a different agent has failed to break it.
 
-1. **Finish the core.** Run the full tests and `attack.py` on `engine-fixes`, then merge. Blocked by Microsoft Defender until Pavel decides.
+1. **Finish the core.** Repair the problems from the review (report 11), run the full tests and `attack.py` on `engine-fixes`, then merge. Blocked by Microsoft Defender until Pavel decides.
 2. **`look`:** pictures, so an AI can see its work. Start from Basalt's CPU renderer (MIT).
 3. **Mesh data for real models:** normals, UVs and materials that survive every edit. Sculta loses UVs here, so this is where we can be better.
 4. **Bring in operations** from blood-blender: inset, bevel, Subdivision Surface, exact booleans, solidify. Each gets harder cases than its own project used, including Suzanne and thin or touching parts.
