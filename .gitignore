@@ -10,3 +10,4 @@
 *.lib
 *.exp
 __pycache__/
+/fixer/data/
