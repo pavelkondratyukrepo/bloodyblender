@@ -1,7 +1,7 @@
 # Blood error fixer (experiment)
 
 Goal: a small AI model that runs on one PC and repairs Blood code the compiler refuses, while a larger AI does the design and writing.
-Status: the practice material, a fixed test set, scoring and training scripts exist. A trained 1.5B model does very well on planted mistakes. **On mistakes nobody planted it did badly: 1 of 40 programs repaired.**
+Status: the practice material, a fixed test set, scoring and training scripts exist. A trained 1.5B model does very well on planted mistakes. **On mistakes nobody planted it did badly: 3 of 40 programs repaired, against 7 for an untrained 7B.** Not worth connecting to agents.
 
 ## Rules
 - **No AI-written fixes as training answers.** Anthropic's terms restrict training on Claude's output. `make_breaks.py` breaks working code with a script and uses the original code as the answer. The source projects may themselves contain AI-written code, so check each one before training.
@@ -83,6 +83,25 @@ The untrained 7B wrote 40 small programs, and Blood refused all 40. Each model t
 | 1.5B after training (`small-v1`) | 1 of 40 |
 | 7B untrained | 4 of 40 |
 
-So the 36 of 51 above does **not** carry over to these. Two things make this test harsher than real use, and both are being redone:
+So the 36 of 51 above does **not** carry over to these. Two things made this test harsher than real use, and both were redone below:
 - Most programs seem to hold several mistakes and Blood reports only the first, so one try is rarely enough. `loop_fix.py` repeats until the program compiles or the model is stuck.
 - **Our cheat sheet was wrong.** It told every model to convert numbers with `as u32`, which Blood does not have, and that passing a value uses it up, which it does not. All scores above used that sheet where they say "cheat sheet", and `small-v1` was trained with it. It is corrected now.
+
+## Redone with the corrected sheet and a repair loop
+`small-v2` is the same training again with the corrected sheet. The 40 programs were written again too, so this table cannot be compared line by line with the one above.
+
+| Model | Planted, exact of 51 | Unplanted, compiles of 40 | Times the first error changed or went away |
+|---|---|---|---|
+| 1.5B untrained | 4 | 0 | 2 |
+| **1.5B trained (`small-v2`)** | **34** | 3 | 32 |
+| 1.5B trained with the wrong sheet (`small-v1`) | 36 | 3 | 35 |
+| 7B untrained | 16 | **7** | 52 |
+
+- The wrong sheet made no clear difference: 34 against 36 is within chance.
+- Training taught `let mut` to `let`, which was among the planted mistakes, and little that was not. 13 of the 40 programs ended at `fn main needs`, where `()` is missing: a mistake our script does not make on purpose.
+- In many of these errors the compiler already says what to write, so a few fixed rules might do as well as a model. Not tested.
+
+## Is a fixer worth it for us?
+Probably not now. In 13 agent logs we found 55 different compiler errors, mostly wrong types, wrong names and wrong methods. Some, such as a field that does not exist, need knowledge of the project rather than of Blood. We did not measure how long each took to fix. A short table of wrong names went into our Blood skill instead.
+
+To make a better one: plant the mistakes that models really make, take the test programs from a different set of tasks, and compare against fixed rules.

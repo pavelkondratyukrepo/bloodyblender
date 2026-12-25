@@ -37,6 +37,22 @@ Each was seen here on 0.0.22; the reports in `docs/reports/` give the context.
 - **An open callback failure (`fails E`) cannot be caught, only forwarded with `?`.** If you must clean up on failure, split the work into steps and let the caller loop.
 - **A trailing `;` does not discard a value.** A function without `-> T` that ends in a call returning something is refused; write `let _ = call()`.
 
+## Names agents guess wrong
+
+From our agents' own compiler errors; each right-hand form was checked on 0.0.22.
+
+| Guess | Write |
+|---|---|
+| `s.to_lower()`, `s.to_lowercase()` | `std.text.lower(s)` |
+| `s.to_owned()`, `v.to_vec()` | `s.clone()`, `v.clone()` |
+| `v[a..b].clone()` for a `Vec` | `v[a..b].to_vec()` |
+| `x as u32` | `x.to_u32()` |
+| `let mut x` | `let x` |
+| `std.str.from_utf8(b)` | `std.text.from_utf8(b)?` with `fails { std.Malformed }` |
+| `let v = [1, 2, 3]` | `let v: Vec<i32> = [1, 2, 3]` for a `Vec`; `[1u64, 2, 3]` is a fixed array |
+| `assert(x > 1, "text")` | `assert(x > 1)` |
+| `panic("...")`, `std.panic(...)` | Does not exist. Return an error with `fails` |
+
 ## Adding to this file
 
 When a Blood problem costs more than one attempt, add one line here: the symptom, then the fix. Only add what was seen to happen, and remove lines that a newer version makes untrue.
