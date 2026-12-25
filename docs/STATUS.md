@@ -16,7 +16,11 @@ The Richmond Coliseum reference scene is DONE in real Blender, in `checks/scenes
 
 A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum verified) and will write `docs/reports/05-sculta.md`.
 
+A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta-port-map.md`.
+
 ## Findings so far
+- Port map: write our core fresh, port selected Sculta functions, and carry over its tests. Do not port line by line. Several of its ideas belong in our design. Sculta has no rigging, animation or baking.
+- `checks/compare/compare_glb.py` compares two `.glb` files in Blender. Its test plants 15 faults and catches all of them, and the Coliseum matches itself.
 - MCP spike: an MCP server in Blood works on Windows (47 of 47 checks, most calls under 1 ms). But a bug in any tool kills the process and loses the scene, so a journal and supervisor are needed. Most AI-first features could be a Blender add-on; the case for a new app is ownership, exact replay, fast isolated copies and wanting to build it. Spike saved in `spikes/mcp/`; it needs the demo to build.
 - Demo audit: start clean. All 7 `.blend` files the auditor exported crash Blender 5.2.2; import can silently swap meshes; no CLI command edits a scene. The report proposes 6 quality gates for the new project.
 - Scope report: full Blender parity is unrealistic (about 3.5M lines; proving it right is the limit). An AI-first game-asset suite of roughly 165-265k lines can be built in stages. All estimates.
@@ -58,6 +62,10 @@ Work through this without waiting, and leave anything that needs an answer under
 3. With the PC quieter, rerun `checks/blood-bench/rerun.sh`.
 4. Write `docs/PLAN.md`: Blood or not, what to port from Sculta, build order, checks, first milestone.
 5. If the evidence supports Blood, start the first spike in `docs/CORE_DESIGN.md`. One agent builds it and a different one tries to break it. Commit only what works, and say plainly what does not.
+
+6. If the spike passes its tests, carry on with the next milestones in `docs/PLAN.md`, one at a time, each passing its Blender comparison and an independent break attempt before the next begins.
+
+Pavel's instruction: keep working until told otherwise, unless something is truly blocked. Stop a line of work if its tests keep failing for the same reason, and record that as a finding instead of pushing on.
 
 Limits: no new downloads, no outside contributions, no force-push, nothing published outside this repo.
 

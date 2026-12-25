@@ -15,7 +15,7 @@ Read `docs/STATUS.md` first. It holds the current state, decisions and next step
 
 ## Quality rules
 
-- Blender 5.2.2 (`D:\GameDevTools\blender.exe`, run with `--background --factory-startup`) is the reference. A feature is done when its result matches Blender on the same input, not when the code runs.
+- Blender 5.2.2 (`D:\GameDevTools\blender.exe`, run with `--background --factory-startup`) is the reference. A feature is done when its result matches Blender on the same input, not when the code runs. Use `checks/compare/compare_glb.py` for models, and run `test_compare.py` after changing it.
 - The agent that writes a feature does not approve it. A separate agent tries to break it.
 - Never fake success. Anything unsupported returns a clear error, never a wrong or partial result.
 - Every feature is a command callable over MCP first and a button second.
@@ -39,5 +39,6 @@ The repo is public, so anyone can open an issue or pull request. Pavel's concern
 ## Toolchain (Windows)
 
 - From Git Bash: `source tools/win-env.sh`. It uses Blood 0.0.22 and LLVM 23.1.7 from `D:\GameDevTools\blood-toolchain`, and needs VS 2022 Build Tools on `C:` because Blood rejects the VS 2026 install on `D:`.
+- Load the `blood` skill (`.claude/skills/blood/`) before writing or debugging Blood, and tell agents to do the same. It leads to the official skill that ships with the toolchain, plus our own lessons.
 - Blood is newer than most training data. Look up syntax with `blood guide` and signatures in `share/blood/skill/{std.sig,pkg.sig}` inside the toolchain; do not guess.
 - Keep source files UTF-8 with LF endings.
