@@ -1,7 +1,7 @@
 """Make practice material for a Blood error fixer: break working code, keep what the compiler refuses.
 
 The answer is always the original code, so no AI-written fix is used as a training target.
-usage: python make_breaks.py PACKAGE_DIR OUT.jsonl [--seconds 50] [--seed 1] [--license MIT] [--source NAME@COMMIT]
+usage: python make_breaks.py PACKAGE_DIR OUT.jsonl [--seconds 50] [--seed 1] [--only src bench] [--license MIT] [--source NAME@COMMIT]
 PACKAGE_DIR must be a scratch copy: files are changed and restored while this runs. `blood` must be on PATH.
 """
 import argparse, collections, json, random, re, subprocess, time
@@ -21,10 +21,37 @@ def misspell(m, rng):
     return w[:i] + w[i + 1] + w[i] + w[i + 2:]
 
 
+# Names an agent brings along from other languages. Only used where the Blood name on the left appears.
+HABITS = {"len": ["length", "size", "count"], "push": ["append", "add", "push_back"], "clone": ["copy", "to_owned"],
+          "contains": ["includes", "has"], "is_empty": ["empty", "isEmpty"], "sort": ["sorted"], "insert": ["set", "put"],
+          "remove": ["delete", "erase"], "sqrt": ["square_root"], "abs": ["fabs"], "floor": ["round_down"], "map": ["collect"],
+          "get": ["at"], "trim": ["strip"], "starts_with": ["startswith"], "ends_with": ["endswith"], "min": ["minimum"], "max": ["maximum"],
+          "join": ["concat"], "split": ["tokenize"], "reverse": ["reversed"], "to_str": ["to_string", "toString"], "pop": ["pop_back"]}
+MEMBERS = []    # every member name used in the package, filled in by main
+
+
+def habit(m, rng):
+    return rng.choice(HABITS[m[0]])
+
+
+def other_member(m, rng):
+    return rng.choice(MEMBERS)
+
+
+def drop_argument(m, _):
+    return m[0][:m[0].rindex(",")] + ")"
+
+
 # name: (pattern to change, how). Each copies a mistake that is easy to make when new to Blood.
 BREAKS = {
     "misspelled_name": (rf"(?<![\w.]){NAME}(?=[.(\[])", misspell),
     "misspelled_member": (rf"(?<=\.){NAME}(?=\()", misspell),
+    "habit_method": (rf"(?<=\.)(?:{'|'.join(HABITS)})(?=\()", habit),
+    "wrong_field": (rf"(?<=[a-z0-9_)\]]\.){NAME}(?![\w(.{{<])", other_member),
+    "missing_argument": (r"\((?:[\w. ]+, )+[\w. ]+\)", drop_argument),
+    "missing_match_arm": (r"(?<=\n)[ \t]+\.[A-Z]\w*(?:\([\w, ]*\))? => [^{}\n]*,\n", cut),
+    "untyped_number": (r"(?<=\d)(?:[iu](?:8|16|32|64)|f32)\b", cut),
+    "float_for_whole": (r"(?<=[ (])\d+(?=[,)])", lambda m, _: m[0] + ".0"),
     "missing_try": (r"(?<=\))\?(?!\?)", cut),
     "missing_mut_at_call": (r"(?<=[(,] )mut |(?<=\()mut ", cut),
     "missing_mut_parameter": (r"(?<=[(,])\s?mut (?=\w+:)", lambda m, _: " " if m[0][0] == " " else ""),
@@ -36,7 +63,7 @@ BREAKS = {
     "wrong_number_type": (r"(?<=: )[iu](?:32|64)\b", lambda m, _: {"i": "u", "u": "i"}[m[0][0]] + m[0][1:]),
     "missing_bracket": (r"[)}\]](?=\n)", cut),
     "let_mut_habit": (r"\blet (?=[a-z_]\w* =)", lambda m, _: "let mut "),
-    "semicolon_arrow_habit": (r" => ", lambda m, _: " -> "),
+    "arrow_habit": (r" => ", lambda m, _: " -> "),
 }
 
 
@@ -53,6 +80,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("root", type=Path); a.add_argument("out", type=Path)
     a.add_argument("--seconds", type=float, default=50); a.add_argument("--seed", type=int, default=1)
+    a.add_argument("--only", nargs="*", default=[], help="break files in these folders only")
     a.add_argument("--license", default="unknown"); a.add_argument("--source", default="unknown")
     a = a.parse_args(); rng = random.Random(a.seed)
     code, text = check(a.root)
@@ -61,6 +89,8 @@ def main():
     for p in a.root.rglob("*.blood"):
         if ".blood" not in p.relative_to(a.root).parts and p.is_file() and p.name not in ("package.blood", "workspace.blood"):
             files[p] = p.read_bytes().decode("utf-8")
+    MEMBERS[:] = sorted({w for s in files.values() for w in re.findall(rf"(?<=[a-z0-9_)\]]\.){NAME}(?![\w(.{{<])", s)})
+    if a.only: files = {p: s for p, s in files.items() if p.relative_to(a.root).parts[0] in a.only}
     sites = collections.defaultdict(list)
     for p, s in files.items():
         for kind, (pattern, how) in BREAKS.items():

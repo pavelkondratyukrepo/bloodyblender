@@ -1,7 +1,7 @@
 # Blood error fixer (experiment)
 
 Goal: a small AI model that runs on one PC and repairs Blood code the compiler refuses, while a larger AI does the design and writing.
-Status: only the practice-material script exists. **Nothing has been trained.**
+Status: the practice-material script and a fixed test set exist. **Nothing has been trained.**
 
 ## Rules
 - **No AI-written fixes as training answers.** Anthropic's terms restrict training on Claude's output. `make_breaks.py` breaks working code with a script and uses the original code as the answer. The source projects may themselves contain AI-written code, so check each one before training.
@@ -19,6 +19,14 @@ Status: only the practice-material script exists. **Nothing has been trained.**
 2. Measure what we have without training: an untrained small model given the compiler's message and Blood's guide.
 3. Train only if there is a clear gap, then compare on projects it has never seen.
 4. Keep it only if it saves time or usage in real work. Otherwise write up the result and stop.
+
+### Extra experiment: editing the weights directly
+Recent work lets a model patch weights with code instead of training ([UIUC](https://arxiv.org/abs/2611.21885), [MIT](https://rikiyat.github.io/blog/weight-space-programming/), [replication with Claude](https://arxiv.org/abs/2611.20953), [critique](https://arxiv.org/abs/2612.07194)).
+- The published language-model gains came from removing a defect, such as endless looping. We found no test that taught new knowledge, so it is unlikely to teach Blood.
+- UIUC reports that only a 27B model could edit itself. The 2B model made no useful edit, and 4B and 9B broke themselves. Our model is 1.5B, so a larger model would have to make the edits.
+- Try it only if the baseline shows a habit to fix: answers that loop, never stop, or add unwanted text.
+- Always compare it with changing the temperature or repetition penalty, with a random edit of the same size, and with normal fine-tuning. In the replication, a temperature-like change alone gave about 30% of the maths gain.
+- Pick edits on practice examples only, and score them once on the fixed test set.
 
 Candidate models (Apache-2.0): Qwen2.5-Coder 1.5B (3.1 GB) to prove the steps, then Qwen2.5-Coder 7B (15.2 GB) or Granite 4.1 3B (6.8 GB). Qwen2.5-Coder 3B has a different license.
 

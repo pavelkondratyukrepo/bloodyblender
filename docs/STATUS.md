@@ -34,7 +34,7 @@ A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta
 - Basalt (`osfv/basalt`, Blood 0.0.22, MIT, released 2026-12-24) is a CPU terrain renderer and viewer for Windows, and what first gave Pavel the idea for this project. Its author reports 24-31 FPS at 1080p on an i5-11400F. Not run here.
 
 ## Direction from Pavel
-- 2026-12-25: add a small local "fixer" model for Blood errors as a side project. See `fixer/README.md`. No Claude-written fixes as training answers. Approved downloads: Qwen2.5-Coder-1.5B-Instruct (`2e1fd397`, Apache-2.0) and PyTorch 2.14.1 for CUDA 13.0, kept in `D:\GameDevTools\fixer`.
+- 2026-12-25: add a small local "fixer" model for Blood errors as a side project. See `fixer/README.md`. Pavel also wants to try direct weight editing: do it after the untrained baseline. No Claude-written fixes as training answers. Approved downloads: Qwen2.5-Coder-1.5B-Instruct (`2e1fd397`, Apache-2.0) and PyTorch 2.14.1 for CUDA 13.0, kept in `D:\GameDevTools\fixer`.
 - 2026-12-25: approved downloading, building and running `blood-blender` (pinned `536c3f4`). An agent is testing it on Windows and will write `docs/reports/09-blood-blender-tested.md`.
 - 2026-12-25: approved downloading and using sculta-blood, bloodmesh (ideas only), retina, bgpu, bloodvh and blood-earcut. An agent is testing them on Windows and will write `docs/reports/08-blood-projects-tested.md`.
 - 2026-12-25: approved adapting Basalt's rendering code, with credit. Use it for the picture step (`look`) and later the viewer window, after the engine core passes.
