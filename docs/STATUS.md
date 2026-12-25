@@ -28,7 +28,10 @@ A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta
 - The demo's `SPEC.md` says Blender's GPL source was inspected, so do not reuse its code.
 - Blender MCP connection works (Blender 5.2.2, port 9876).
 
+- Basalt (`osfv/basalt`, Blood 0.0.22, MIT, released 2026-12-24) is a CPU terrain renderer and viewer for Windows, and what first gave Pavel the idea for this project. Its author reports 24-31 FPS at 1080p on an i5-11400F. Not run here.
+
 ## Direction from Pavel
+- 2026-12-25: approved adapting Basalt's rendering code, with credit. Use it for the picture step (`look`) and later the viewer window, after the engine core passes.
 - 2026-12-25: standing permission to commit, push and merge our own work. Nothing that strangers send to our repo (issues, pull requests, reports) gets merged or run without an OK from Pavel, because of AI poisoning. Sculta and other established projects are not the concern.
 - 2026-12-25: approved using Sculta's code as a base, but rebuilt in Blood, not as Rust. Rules are in `CLAUDE.md`.
 - 2026-12-25: this is a curiosity and learning project. Worst case, it goes on GitHub for someone else to take over, so keep it understandable to a stranger. Publish only when Pavel asks.

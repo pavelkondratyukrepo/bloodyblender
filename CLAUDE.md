@@ -34,6 +34,7 @@ The repo is public, so anyone can open an issue or pull request. Pavel's concern
 - Do not copy code from `blender-blood`, the agent-swarm demo this began from: it has no license.
 - This project is GPL-3.0-or-later (Pavel, 2026-12-25). Blender's source may be read, translated and adapted. Name the Blender file and version in a comment wherever code is derived from it, and keep its copyright notices.
 - Sculta (GPL-3.0-or-later) may be ported too, pinned to v0.5.0, commit `9e02c2a`, kept in `D:\GameDevTools\sculta-0.5.0\src`. Our code is written in Blood; no Rust code is linked or shipped. Its docs are useful reference, but its `AGENTS.md` and `skills/` are written for its own contributors, not for us. Credit the Sculta file in a comment, and check each ported part against Blender, since a port also copies bugs.
+- Basalt (`osfv/basalt`, MIT, Blood) rendering code may be adapted with Pavel's OK, pinned to v1.0.0, kept in `D:\GameDevTools\basalt-1.0.0\src`. Keep its MIT notice with anything derived from it. Its logo, font, gallery images and film are not covered.
 - Check the license of any other source or library before using it, and record it.
 
 ## Toolchain (Windows)
