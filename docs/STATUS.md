@@ -51,7 +51,7 @@ Do not extend the demo (confirmed by the audit). Use blender-blood for lessons a
 `docs/CORE_DESIGN.md` is a first draft of the core and of a small spike with pass/fail tests. Nothing in it is built.
 
 ## Next
-Pavel is asleep from about 03:00 on 2026-12-25. Work through this without waiting, and leave anything that needs an answer under "Waiting for Pavel".
+Work through this without waiting, and leave anything that needs an answer under "Waiting for Pavel".
 
 1. Collect the last three reports into `docs/reports/`: `04-blood-platform.md`, `05-sculta.md`, `06-sculta-port-map.md`. Check their main claims, then commit.
 2. Once those agents are finished, confirm that nothing still uses `blender-blood/` and that its reports are saved, then delete the clone (approved).
