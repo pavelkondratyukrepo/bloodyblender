@@ -37,6 +37,7 @@ The repo is public, so anyone can open an issue or pull request. Pavel's concern
 - Basalt (`osfv/basalt`, MIT, Blood) rendering code may be adapted with Pavel's OK, pinned to v1.0.0, kept in `D:\GameDevTools\basalt-1.0.0\src`. Keep its MIT notice with anything derived from it. Its logo, font, gallery images and film are not covered.
 - Pavel approved downloading and using these Blood projects, kept in `D:\GameDevTools\blood-projects\` at the commit shown. Credit them and keep their notices:
   - `sculta-blood` `8a47541` (GPL-3.0), `retina` `7ccb78f` (MIT, plus the notices in its `LICENSES/`), `bgpu` `7bcc2f3` (MIT), `bloodvh` `c073007` (MIT), `blood-earcut` `532005a` (MIT, plus its NOTICE).
+  - `blood-blender` (`lassejlv/blood-blender`) `536c3f4` (GPL-3.0): approved to download, build and run. Keep its and Blender's copyright notices.
   - `bloodmesh` `f7e1288` has **no license**: take ideas only, never code.
 - Check the license of any other source or library before using it, and record it.
 
