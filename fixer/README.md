@@ -1,7 +1,7 @@
 # Blood error fixer (experiment)
 
 Goal: a small AI model that runs on one PC and repairs Blood code the compiler refuses, while a larger AI does the design and writing.
-Status: the practice material, a fixed test set, scoring and training scripts exist. A trained 1.5B model does very well on planted mistakes. **Whether it helps with real ones is still being tested.**
+Status: the practice material, a fixed test set, scoring and training scripts exist. A trained 1.5B model does very well on planted mistakes. **On mistakes nobody planted it did badly: 1 of 40 programs repaired.**
 
 ## Rules
 - **No AI-written fixes as training answers.** Anthropic's terms restrict training on Claude's output. `make_breaks.py` breaks working code with a script and uses the original code as the answer. The source projects may themselves contain AI-written code, so check each one before training.
@@ -73,3 +73,16 @@ Qwen2.5-Coder 1.5B with a LoRA add-on of rank 16, trained for 25 minutes on an R
 - **This overstates its real use.** The training and test mistakes come from the same script, so the model has partly learned what that script does. Test mistakes nobody planted before trusting it.
 - Still weak: missing `?`, missing `.clone()`, `mut` parameters, and anything outside the lines it is shown.
 - The model is not published.
+
+## Mistakes nobody planted
+The untrained 7B wrote 40 small programs, and Blood refused all 40. Each model then got one try at each program.
+
+| Model | Now compiles |
+|---|---|
+| 1.5B untrained | 0 of 40 |
+| 1.5B after training (`small-v1`) | 1 of 40 |
+| 7B untrained | 4 of 40 |
+
+So the 36 of 51 above does **not** carry over to these. Two things make this test harsher than real use, and both are being redone:
+- Most programs seem to hold several mistakes and Blood reports only the first, so one try is rarely enough. `loop_fix.py` repeats until the program compiles or the model is stuck.
+- **Our cheat sheet was wrong.** It told every model to convert numbers with `as u32`, which Blood does not have, and that passing a value uses it up, which it does not. All scores above used that sheet where they say "cheat sheet", and `small-v1` was trained with it. It is corrected now.

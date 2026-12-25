@@ -10,7 +10,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 BEFORE, AFTER = 10, 6
 GUIDE = """Blood basics: `let x = 1` makes a variable that can change; `let mut` does not exist. Write `mut x` where a call changes x.
 A function that can fail says `fails { Error }`, and its call ends with `?`. A function that uses the system says `needs { Service }`.
-Values are moved; write `.clone()` to keep a copy. Match arms are `pattern => value`. Convert numbers with `as u32` or `.to_u64()`.
+Passing a value only lends it; write `.clone()` to store a copy. Match arms are `pattern => value`. There is no `as`: convert numbers with `.to_u32()` or `.to_f64()`.
 Collections use `.len()`, `.push(x)`, `.is_empty()`."""
 
 

@@ -71,7 +71,7 @@ Do not extend the demo (confirmed by the audit). Use blender-blood for lessons a
 Work through this without waiting, and leave anything that needs an answer under "Waiting for Pavel".
 
 1. Follow `docs/PLAN.md` once Pavel has agreed. Its first step is blocked by Defender.
-2. Fixer: score the trained small model, write up the result (`fixer/README.md`).
+2. Fixer: 36 of 51 on planted mistakes, but 1 of 40 on unplanted ones in one try. The cheat sheet had two wrong lines; all scores and the training are being redone with it corrected and with a repair loop (`fixer/README.md`). Do not connect it to agents yet.
 3. With the PC quieter, rerun `checks/blood-bench/rerun.sh`.
 
 Pavel's instruction: keep working until told otherwise, unless something is truly blocked. Stop a line of work if its tests keep failing for the same reason, and record that as a finding instead of pushing on.
