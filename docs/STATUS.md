@@ -10,15 +10,18 @@ Four agents are writing reports to `blender-blood/docs/port/`. When all are done
 1. `01-codebase-audit.md`: DONE, already in `docs/reports/`
 2. `02-blender-scope.md`: DONE, already in `docs/reports/`
 3. `03-mcp.md`: DONE, already in `docs/reports/`
-4. `04-blood-platform.md`: is Blood ready for this?
+4. `04-blood-platform.md`: DONE, in `docs/reports/`
 
 The Richmond Coliseum reference scene is DONE in real Blender, in `checks/scenes/richmond-coliseum/`: 285,992 triangles, plan from OpenStreetMap, heights estimated from photos.
 
-A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum verified) and will write `docs/reports/05-sculta.md`.
+A sixth agent is testing Sculta 0.5.0 (`D:\GameDevTools\sculta-0.5.0`, checksum verified) in `docs/reports/05-sculta.md`: DONE.
 
 A seventh agent mapped Sculta's source for a port: DONE, `docs/reports/06-sculta-port-map.md`.
 
 ## Findings so far
+- **Biggest finding: `lassejlv/blood-blender` is already porting Blender 5.3.1 to Blood with an MCP server** (GPL-3.0, Linux and macOS, about 2,040 commits in its first 21 hours, claims 50.4% of its feature list). Not run or checked here. See `docs/reports/07-blood-projects.md`. Do not go beyond the first spike in `engine/` until Pavel has chosen a direction.
+- Blood: about as fast as C, quick checks, but not a safe product bet. A compiler bug (`f(v, g(mut v))`) gives wrong answers silently. `pkg/ui` is not ready for an editor.
+- Sculta: good, and best used beside our tool. 3 of 5,353 random boolean pairs were silently wrong, and edits drop UVs.
 - Port map: write our core fresh, port selected Sculta functions, and carry over its tests. Do not port line by line. Several of its ideas belong in our design. Sculta has no rigging, animation or baking.
 - `checks/compare/compare_glb.py` compares two `.glb` files in Blender. Its test plants 16 faults plus a junk file and catches all of them, and the Coliseum matches itself.
 - MCP spike: an MCP server in Blood works on Windows (47 of 47 checks, most calls under 1 ms). But a bug in any tool kills the process and loses the scene, so a journal and supervisor are needed. Most AI-first features could be a Blender add-on; the case for a new app is ownership, exact replay, fast isolated copies and wanting to build it. Spike saved in `spikes/mcp/`; it needs the demo to build.
@@ -73,4 +76,4 @@ Pavel's instruction: keep working until told otherwise, unless something is trul
 Limits: no new downloads, no outside contributions, no force-push, nothing published outside this repo.
 
 ## Waiting for Pavel
-- Nothing yet.
+- Direction after finding `blood-blender`: test it and help bring it to Windows, keep building our own, or both. Downloading and running it needs an OK.

@@ -13,8 +13,8 @@ Blender is built around human hands: selections, modes, brushes, panels. Here AI
 - **A full copy of Blender is not realistic,** even with AI writing it. Blender has roughly 3.5 million lines of its own code (our estimate), and proving a copy correct is harder than typing it. A smaller tool for game assets looks possible in stages.
 - **Most of the AI-friendly ideas could be a Blender add-on.** A new application has to earn its place. For us, much of the reason is learning.
 - **An MCP server in Blood works on Windows.** Our prototype passed all 47 of its checks, but it ran on top of someone else's demo, and one bug in a command takes the whole program down.
-- **We are not first.** [Sculta](https://github.com/wrong-nebula/sculta) already offers AI-driven modelling in Rust. We are testing it, and plan to rebuild the parts that hold up in Blood, with credit. Its license (GPL-3.0-or-later) allows that.
-- **Blood is very new** and says it will break compatibility before 1.0. Whether it is fast enough is still being measured.
+- **We are not first, and others are far ahead.** [blood-blender](https://github.com/lassejlv/blood-blender) is porting Blender itself to Blood, with an MCP server, for Linux and macOS, and reports half of its feature list done. [Sculta](https://github.com/wrong-nebula/sculta) offers AI-driven modelling in Rust; it did well in our tests, with some silent errors. [More projects](docs/reports/07-blood-projects.md).
+- **Blood is fast but very new.** On three small tests it used about as much processor time as C. It says it will break compatibility before 1.0, and we confirmed a compiler bug that gives a wrong answer without a warning.
 
 ## The test scene
 
