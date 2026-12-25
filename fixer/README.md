@@ -1,7 +1,7 @@
 # Blood error fixer (experiment)
 
 Goal: a small AI model that runs on one PC and repairs Blood code the compiler refuses, while a larger AI does the design and writing.
-Status: the practice-material script and a fixed test set exist. **Nothing has been trained.**
+Status: the practice material, a fixed test set, scoring and training scripts exist. **No useful model has been trained yet.**
 
 ## Rules
 - **No AI-written fixes as training answers.** Anthropic's terms restrict training on Claude's output. `make_breaks.py` breaks working code with a script and uses the original code as the answer. The source projects may themselves contain AI-written code, so check each one before training.
@@ -33,3 +33,25 @@ Candidate models (Apache-2.0): Qwen2.5-Coder 1.5B (3.1 GB) to prove the steps, t
 ```
 python fixer/make_breaks.py SCRATCH_COPY OUT.jsonl --license MIT --source NAME@COMMIT
 ```
+
+## Test design
+| Use | Project | License |
+|---|---|---|
+| Training | `basalt@2dde37e`, `bgpu@7bcc2f3` | MIT |
+| Choosing prompts and settings | `blood-earcut@532005a` | MIT |
+| Final score only | `bloodvh@c073007`, 51 examples, seed 100, `src` and `bench` only | MIT |
+
+`train.py` refuses the test project. None of these projects names Claude or another AI in its commits, which does not prove that none was used. blood-earcut and bloodvh share an author, so blood-earcut is not used for training.
+
+## Scores before training
+On the 51 test examples. "Compiles" means the compiler accepted a fix that differs from the original; these still need the project's tests.
+
+| Model | Cheat sheet | Exact | Compiles | Unfixed |
+|---|---|---|---|---|
+| Qwen2.5-Coder 1.5B, rewrites the block | no | 2 | 3 | 46 |
+| Qwen2.5-Coder 1.5B, rewrites the block | yes | 5 | 1 | 45 |
+
+- In 5 of the 51, the mistake is outside the lines shown to the model, so about 46 is the most it can be expected to fix.
+- The scorer was checked with known answers: 51 of 51 for the original code, 0 of 51 for the unfixed code. That check found and fixed a scorer bug.
+- Asking only for the changed lines scored about the same on practice examples and was faster (4 of 52 exact, against 3 of 32), so later runs use it.
+- It ended its answers by itself in 100 of 102 runs, so looping is not its problem. Weight editing has mostly helped with looping.

@@ -22,7 +22,7 @@ def main():
     if not check(root): raise SystemExit("the untouched project must pass first")
     score = collections.Counter(); kinds = collections.defaultdict(collections.Counter); odd = []
     for a in answers:
-        x = examples[a["n"]]; m = re.search(r"```\w*\n(.*?)\n?```", a["reply"], re.S)
+        x = examples[a["n"]]; m = re.search(r"```\w*\n(.*)\n[ \t]*```", a["reply"], re.S)  # to the last fence: comments can hold fences too
         lines = x["broken"].split("\n"); fixed = None
         if m: fixed = "\n".join(lines[:a["first"]] + m[1].split("\n") + lines[a["last"]:])
         if fixed is None: r = "no code block"
